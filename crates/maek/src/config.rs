@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use maek_core::health::Thresholds;
 use maek_core::model::StreamSpec;
-use maek_proto::url::redact;
 use serde::Deserialize;
 
 use crate::api::Token;
@@ -61,7 +60,7 @@ impl Config {
                 "invalid config file {}: {}{}",
                 path.display(),
                 place.unwrap_or_default(),
-                redact_urls(error.message())
+                elide_values(error.message())
             )
         })
     }
@@ -94,23 +93,41 @@ impl Config {
     }
 }
 
-/// Passes each `scheme://…` token in `text` through [`redact`]. A token
-/// ends at whitespace or a quote.
-fn redact_urls(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(separator) = rest.find("://") {
-        let start = rest[..separator]
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
-            .len();
-        let end = rest[separator..]
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-            .map_or(rest.len(), |i| separator + i);
-        out.push_str(&rest[..start]);
-        out.push_str(&redact(&rest[start..end]));
-        rest = &rest[end..];
+/// Replaces what is inside each double-quoted span of `message` with `…`.
+/// serde double-quotes the user's string values, escaping any `"` in them
+/// as `\"`, while keys and expected tokens sit in backticks and stay.
+fn elide_values(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match c {
+            '`' => {
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if c == '`' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                out.push('…');
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => {
+                            out.push('"');
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    out.push_str(rest);
     out
 }
 
