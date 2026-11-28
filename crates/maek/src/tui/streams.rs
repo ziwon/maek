@@ -182,7 +182,8 @@ fn row(stream: &StreamState, now: SystemTime, down_pct: f64, theme: Theme) -> Ve
 }
 
 /// Loss as a bar that fills at `down_pct`, so that a full bar always means
-/// down by loss. With no measurement there is no bar.
+/// down by loss. With no measurement, or too little loss to fill a cell,
+/// there is no bar.
 fn loss_bar(loss: Option<f64>, down_pct: f64) -> String {
     let Some(loss) = loss else {
         return String::new();
@@ -192,6 +193,9 @@ fn loss_bar(loss: Option<f64>, down_pct: f64) -> String {
     } else {
         ((loss / down_pct * LOSS_BAR as f64) as usize).min(LOSS_BAR - 1)
     };
+    if filled == 0 {
+        return String::new();
+    }
     "█".repeat(filled) + &"░".repeat(LOSS_BAR - filled)
 }
 
