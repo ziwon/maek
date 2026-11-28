@@ -53,7 +53,7 @@ after healthy ones. A resumed stream is `unknown` until its next observation.
 Each pause and resume shows in the Events view with `operator` as its cause.
 
 These changes last until maek exits. maek never writes the config file.
-`--headless` cannot change streams.
+`--headless` changes streams through the [HTTP API](#the-http-api).
 
 ## Watching health changes
 
@@ -70,6 +70,51 @@ that triggered the change.
 $ maek --demo --headless --events
 2026-11-28T04:31:57Z lobby unknown -> healthy bitrate=1730kbps loss=0.22% jitter=4.9ms fps=15.3
 ```
+
+## The HTTP API
+
+`--listen ADDR` serves a JSON API on that address, in the TUI and with
+`--headless`. Other programs can read each stream's health and the health
+changes, and add, remove, pause, and resume streams as the TUI's keys do.
+Without `--listen`, or `api_listen` in the config, maek opens no port.
+
+```console
+$ maek --headless --listen 127.0.0.1:7070 rtp://239.1.1.1:5004 &
+$ curl -s 127.0.0.1:7070/v1/streams
+[{"id":"rtp://239.1.1.1:5004","name":"rtp://239.1.1.1:5004","health":"healthy","since":"2026-11-28T05:52:42Z","paused":false,"latest":{"bitrate_kbps":1619.2,"loss_pct":0.0,"jitter_ms":0.098249,"fps":null}}]
+$ curl -s -X POST 127.0.0.1:7070/v1/streams/rtp%3A%2F%2F239.1.1.1%3A5004/pause
+```
+
+| Request | Answer |
+|---|---|
+| `GET /v1/streams` | `200`, one object per stream: `id`, `name`, `health`, `since`, `paused`, and `latest`, which is `{bitrate_kbps, loss_pct, jitter_ms, fps}`, or `{reason}`, or `null` when the stream is paused or `unknown` |
+| `POST /v1/streams` with `{"url": "…", "name": "…"}`, `name` optional | `201 {"id": "…"}`. `409` when the stream is already monitored, `422` when the command line would refuse the URL, `400` when the body is not that object |
+| `DELETE /v1/streams/{id}` | `204`, or `404` |
+| `POST /v1/streams/{id}/pause` or `…/resume` | `200` with the stream. `404` for an unknown stream, `409` when it is already paused, or not paused |
+| `GET /v1/events?limit=N` | `200`, the `N` newest health changes, newest first (100 by default, at most 1000): `stream`, `name`, `from`, `to`, `at`, `cause` |
+
+`{id}` is the stream's `id`, percent-encoded: `rtp://239.1.1.1:5004` is
+`rtp%3A%2F%2F239.1.1.1%3A5004`. `since` and `at` are UTC RFC 3339, as in
+`--events`, and `cause` is `operator` for a pause or resume. An error answer
+is `{"error": "…"}`. A path the API does not have is `404`, and a method a
+path does not take is `405`.
+
+No answer contains a password. Streams are named by their URL without
+credentials, and the API never repeats the URL of a `POST`. Changes last
+until maek exits, as in the TUI. With `--headless --events`, each pause and
+resume prints as a health change.
+
+A loopback address needs no token. Any other address needs `api_token` in
+the config, or maek refuses to start. Once `api_token` is set, on any
+address, a request without `Authorization: Bearer <token>` gets `401`.
+
+```toml
+api_listen = "0.0.0.0:7070"   # --listen overrides it
+api_token = "a-long-random-string"
+```
+
+Put both keys above the config's first `[table]`, as TOML requires of
+top-level keys.
 
 ## Config
 
