@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context as _, Result};
 use maek_core::collect::{self, sim::Sim};
 use maek_core::model::{Observation, StreamId, StreamSpec};
-use maek_core::monitor::Monitor;
+use maek_core::monitor::{Monitor, Transition};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -133,23 +133,37 @@ pub fn add_stream(
     Ok(())
 }
 
-pub fn remove_stream(monitor: &mut Monitor, source: &mut Source, id: &StreamId) {
+pub fn remove_stream(
+    monitor: &mut Monitor,
+    source: &mut Source,
+    id: &StreamId,
+) -> Option<StreamSpec> {
     source.stop(id);
-    monitor.remove(id);
+    monitor.remove(id)
 }
 
-pub fn pause_stream(monitor: &mut Monitor, source: &mut Source, id: &StreamId, at: SystemTime) {
-    if monitor.pause(id, at).is_some() {
-        source.stop(id);
-    }
+pub fn pause_stream(
+    monitor: &mut Monitor,
+    source: &mut Source,
+    id: &StreamId,
+    at: SystemTime,
+) -> Option<Transition> {
+    let change = monitor.pause(id, at)?;
+    source.stop(id);
+    Some(change)
 }
 
-pub fn resume_stream(monitor: &mut Monitor, source: &mut Source, id: &StreamId, at: SystemTime) {
-    if monitor.resume(id, at).is_some()
-        && let Some(stream) = monitor.streams().iter().find(|s| s.spec.id == *id)
-    {
+pub fn resume_stream(
+    monitor: &mut Monitor,
+    source: &mut Source,
+    id: &StreamId,
+    at: SystemTime,
+) -> Option<Transition> {
+    let change = monitor.resume(id, at)?;
+    if let Some(stream) = monitor.streams().iter().find(|s| s.spec.id == *id) {
         source.start(&stream.spec);
     }
+    Some(change)
 }
 
 #[cfg(test)]
