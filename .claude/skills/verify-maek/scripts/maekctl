@@ -65,16 +65,16 @@ load_run() {
 
 tm() { tmux -L "$SOCK" "$@"; }
 
-# Isolation: maek never sees the user's HOME or ~/.config/maek/config.toml,
-# which holds real camera passwords.
+# Isolation: maek never sees the user's HOME, ~/.config/maek/config.toml or XDG state,
+# which hold real camera passwords and real history.
 isolated_env() {
-  env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" "$@"
+  env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" XDG_STATE_HOME="$SCR/state" XDG_DATA_HOME="$SCR/data" XDG_CACHE_HOME="$SCR/cache" "$@"
 }
 
 cmd_new() {
   local id
   id="$(date +%Y%m%d-%H%M%S)-$$"
-  mkdir -p "$VERIFY/$id/scratch/home" "$VERIFY/$id/scratch/config" "$VERIFY/$id/scratch/fixtures" \
+  mkdir -p "$VERIFY/$id/scratch/home" "$VERIFY/$id/scratch/config" "$VERIFY/$id/scratch/state" "$VERIFY/$id/scratch/fixtures" \
            "$VERIFY/$id/evidence"
   chmod 700 "$VERIFY/$id/scratch"
   ln -sfn "$id" "$VERIFY/current"
@@ -252,7 +252,7 @@ cmd_tui() {
       # The wrapper records maek's exit status; tmux 3.4 does not report it for this pane.
       tm -f "$SCR/tmux.conf" new-session -d -s maek -x "${size%x*}" -y "${size#*x}" -c "$SCR" \
         sh -c '"$@"; echo $? >"$0"' "$SCR/tui.exit" \
-        env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" TERM=xterm-256color "$BIN" "$@"
+        env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" XDG_STATE_HOME="$SCR/state" XDG_DATA_HOME="$SCR/data" XDG_CACHE_HOME="$SCR/cache" TERM=xterm-256color "$BIN" "$@"
       echo "tui started on tmux socket $SOCK, session maek ($size)"
       ;;
     keys)

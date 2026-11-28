@@ -18,7 +18,7 @@ Every command below runs from the repo root through `.claude/skills/verify-maek/
 
 1. `maekctl new` creates `target/verify/<run-id>/` with `scratch/` and `evidence/`, and makes it the current run. A second run in the same checkout at the same time must set `MAEK_RUN=<run-id>` on every command.
 2. `maekctl build` runs `cargo build -p maek` with a cargo of version 1.85 or later. It prefers `~/.cargo/bin/cargo`, because `/usr/bin/cargo` is 1.75 and cannot build edition 2024. It prints the version and the binary's sha256. A no-op rebuild takes under a second.
-3. Start maek in one of two ways, both isolated (`HOME` and `XDG_CONFIG_HOME` point into `scratch/`):
+3. Start maek in one of two ways, both isolated (`HOME` and the `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` dirs point into `scratch/`):
    - Headless or one-shot: `maekctl cli LABEL [--lines N] [--secs S] -- <maek args>`. It returns when maek has printed N lines or after S seconds (default 15). Ready means the first line arrived. Teardown is automatic.
    - TUI: `maekctl tui start -- <maek args>`, then `maekctl tui wait '<n> streams'`. The summary line ` maek  <n> streams …` means the TUI is drawing. Teardown: `maekctl tui keys q`, then `maekctl tui stop`.
 
