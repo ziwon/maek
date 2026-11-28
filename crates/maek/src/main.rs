@@ -5,7 +5,7 @@ mod tui;
 
 use std::io::{self, Write as _};
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
@@ -114,7 +114,7 @@ fn run_headless(monitor: &mut Monitor, mut source: Source) -> Result<()> {
     let mut stdout = io::stdout().lock();
     loop {
         for (id, observation) in source.drain() {
-            let Some(stream) = monitor.record(&id, observation) else {
+            let Some((stream, _)) = monitor.record(&id, observation, SystemTime::now()) else {
                 continue;
             };
             if writeln!(stdout, "{}", headless_line(stream)).is_err() {

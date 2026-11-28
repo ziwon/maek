@@ -1,6 +1,8 @@
 //! Terminal front end. Reads the monitor and renders it; holds no monitoring
 //! logic of its own.
 
+use std::time::SystemTime;
+
 use anyhow::Result;
 use maek_core::health::Health;
 use maek_core::model::Observation;
@@ -31,7 +33,7 @@ fn event_loop(
     let mut selection = TableState::default().with_selected(Some(0));
     loop {
         for (id, observation) in source.drain() {
-            monitor.record(&id, observation);
+            monitor.record(&id, observation, SystemTime::now());
         }
         terminal.draw(|frame| draw(frame, monitor, &mut selection))?;
 
@@ -197,6 +199,8 @@ fn trend(stream: &StreamState) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::UNIX_EPOCH;
+
     use maek_core::health::Thresholds;
     use maek_core::model::{Sample, StreamSpec, Unreachable};
     use ratatui::Terminal;
@@ -251,8 +255,12 @@ mod tests {
             .iter()
             .map(|s| s.spec.id.clone())
             .collect();
-        monitor.record(&ids[0], measured(4000.0, 0.1));
-        monitor.record(&ids[1], Observation::Unreachable(Unreachable::Timeout));
+        monitor.record(&ids[0], measured(4000.0, 0.1), UNIX_EPOCH);
+        monitor.record(
+            &ids[1],
+            Observation::Unreachable(Unreachable::Timeout),
+            UNIX_EPOCH,
+        );
 
         let lines = render(&monitor);
         let line = |needle: &str| {
@@ -292,7 +300,7 @@ mod tests {
     fn never_shows_credentials() {
         let mut monitor = monitor();
         let id = monitor.streams()[0].spec.id.clone();
-        monitor.record(&id, measured(4000.0, 0.1));
+        monitor.record(&id, measured(4000.0, 0.1), UNIX_EPOCH);
         assert!(!render(&monitor).concat().contains("hunter2"));
     }
 
@@ -300,10 +308,14 @@ mod tests {
     fn trend_scales_to_the_peak_and_leaves_gaps() {
         let mut monitor = monitor();
         let id = monitor.streams()[0].spec.id.clone();
-        monitor.record(&id, measured(1000.0, 0.0));
-        monitor.record(&id, Observation::Unreachable(Unreachable::Timeout));
-        monitor.record(&id, measured(4000.0, 0.0));
-        monitor.record(&id, measured(2000.0, 0.0));
+        monitor.record(&id, measured(1000.0, 0.0), UNIX_EPOCH);
+        monitor.record(
+            &id,
+            Observation::Unreachable(Unreachable::Timeout),
+            UNIX_EPOCH,
+        );
+        monitor.record(&id, measured(4000.0, 0.0), UNIX_EPOCH);
+        monitor.record(&id, measured(2000.0, 0.0), UNIX_EPOCH);
         assert_eq!(trend(&monitor.streams()[0]), "▃ █▅");
     }
 
@@ -312,7 +324,7 @@ mod tests {
         let mut monitor = monitor();
         let id = monitor.streams()[0].spec.id.clone();
         for _ in 0..TREND_WIDTH + 5 {
-            monitor.record(&id, measured(1000.0, 0.0));
+            monitor.record(&id, measured(1000.0, 0.0), UNIX_EPOCH);
         }
         assert_eq!(trend(&monitor.streams()[0]), "█".repeat(TREND_WIDTH));
     }
