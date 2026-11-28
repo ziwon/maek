@@ -105,15 +105,7 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
     let Some(since) = since else {
         return "—".into();
     };
-    let seconds = now.duration_since(since).unwrap_or_default().as_secs();
-    let minutes = seconds / 60;
-    let hours = minutes / 60;
-    match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 => format!("{minutes}m"),
-        3600..=86399 => format!("{hours}h{:02}m", minutes % 60),
-        _ => format!("{}d{:02}h", hours / 24, hours % 24),
-    }
+    crate::short_duration(now.duration_since(since).unwrap_or_default())
 }
 
 /// Why the stream's current observation has no measurement, if it has none.

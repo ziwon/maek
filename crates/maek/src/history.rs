@@ -1,24 +1,34 @@
-//! Recording the monitor's health changes in the history file.
+//! Recording the monitor's health changes in the history file, and
+//! `maek history`, which reads them back.
 
 use std::collections::HashMap;
 use std::env;
+use std::io::{self, Write as _};
+use std::iter;
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, Result};
 use maek_core::model::StreamId;
 use maek_core::monitor::{Monitor, Transition};
-use maek_history::Store;
+use maek_history::{Store, StreamSummary, Window};
 
-use crate::cli::Cli;
-use crate::config::Config;
+use crate::cli::{Cli, HistoryArgs};
+use crate::config::{self, Config};
 
 /// How often a running maek records that it is still running, so a crash
 /// loses at most this much of the time spent in the last health.
 const TOUCH_PERIOD: Duration = Duration::from_secs(30);
+
+/// The windows `maek history` shows, with their column labels.
+const WINDOWS: [(Window, &str); 3] = [
+    (Window::Day, "24H"),
+    (Window::Week, "7D"),
+    (Window::Month, "30D"),
+];
 
 /// Where health changes are recorded.
 pub enum Target {
@@ -185,6 +195,132 @@ impl HistoryWriter {
     /// Why history stopped, if it did. Monitoring goes on without it.
     pub fn error(&self) -> Option<&str> {
         self.error.get().map(String::as_str)
+    }
+}
+
+/// `maek history`: each stream's downtime and incidents over the last day,
+/// week and month.
+pub fn show(args: &HistoryArgs) -> Result<()> {
+    let path = match &args.db {
+        Some(path) => path.clone(),
+        None => configured_path()?,
+    };
+    if !path.exists() {
+        eprintln!(
+            "no history at {}; maek records it while it monitors",
+            path.display()
+        );
+        return Ok(());
+    }
+    let now = SystemTime::now();
+    let windows = Store::open_read_only(&path)
+        .and_then(|store| {
+            WINDOWS
+                .iter()
+                .map(|&(window, _)| store.summary(window, now))
+                .collect::<Result<Vec<_>>>()
+        })
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let text = if args.csv {
+        csv(&windows)
+    } else {
+        table(&windows)
+    };
+    let _ = io::stdout().write_all(text.as_bytes());
+    Ok(())
+}
+
+/// The file maek writes to: the default config's `history_path`, or the
+/// default path.
+fn configured_path() -> Result<PathBuf> {
+    let configured = match config::default_path() {
+        Some(path) if path.exists() => Config::load(&path)?.history_path,
+        _ => None,
+    };
+    configured
+        .or_else(default_path)
+        .context("no history file: neither XDG_STATE_HOME nor HOME is set; pass --db")
+}
+
+/// A header, then one row per stream: its name, its downtime and incidents
+/// in each window, and its last incident. `windows` holds one summary per
+/// [`WINDOWS`] entry, each listing the same streams in the same order.
+fn rows(
+    windows: &[Vec<StreamSummary>],
+    duration: fn(Duration) -> String,
+    never: &str,
+) -> Vec<Vec<String>> {
+    let header = iter::once("NAME".to_owned())
+        .chain(
+            WINDOWS
+                .iter()
+                .flat_map(|(_, label)| [format!("{label} DOWN"), format!("{label} INCIDENTS")]),
+        )
+        .chain(iter::once("LAST INCIDENT".to_owned()))
+        .collect();
+    let widest = &windows[WINDOWS.len() - 1];
+    let streams = widest.iter().enumerate().map(|(index, stream)| {
+        let mut row = vec![stream.name.clone()];
+        for window in windows {
+            let summary = &window[index];
+            row.push(duration(summary.down + summary.unmeasured));
+            row.push(summary.incidents.to_string());
+        }
+        row.push(
+            stream
+                .last_incident
+                .map_or_else(|| never.to_owned(), crate::utc_timestamp),
+        );
+        row
+    });
+    iter::once(header).chain(streams).collect()
+}
+
+fn table(windows: &[Vec<StreamSummary>]) -> String {
+    let rows = rows(windows, crate::short_duration, "—");
+    let widths: Vec<usize> = (0..rows[0].len())
+        .map(|column| {
+            let cells = rows.iter().map(|row| row[column].chars().count());
+            cells.max().unwrap_or(0)
+        })
+        .collect();
+    let last = widths.len() - 1;
+    let mut text = String::new();
+    for row in &rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .map(|(column, (cell, &width))| {
+                if column == 0 || column == last {
+                    format!("{cell:<width$}")
+                } else {
+                    format!("{cell:>width$}")
+                }
+            })
+            .collect();
+        text.push_str(cells.join("  ").trim_end());
+        text.push('\n');
+    }
+    text
+}
+
+fn csv(windows: &[Vec<StreamSummary>]) -> String {
+    let seconds = |duration: Duration| duration.as_secs().to_string();
+    let mut text = String::new();
+    for row in rows(windows, seconds, "") {
+        let cells: Vec<String> = row.iter().map(|cell| csv_field(cell)).collect();
+        text.push_str(&cells.join(","));
+        text.push('\n');
+    }
+    text
+}
+
+fn csv_field(cell: &str) -> String {
+    if cell.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", cell.replace('"', "\"\""))
+    } else {
+        cell.to_owned()
     }
 }
 

@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     if let Some(command) = cli.command {
         return match command {
             Command::Sense(args) => sense(args),
+            Command::History(args) => history::show(&args),
         };
     }
     let config = load_config(&cli)?;
@@ -269,6 +270,20 @@ fn detail(observation: Observation) -> String {
         }
         Observation::Unmeasured(reason) => reason.to_string(),
         Observation::Unreachable(reason) => reason.to_string(),
+    }
+}
+
+/// A duration the way the TUI's `FOR` column shows it: `12s`, `3m`, `2h05m`,
+/// `4d03h`.
+fn short_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{minutes}m"),
+        3600..=86399 => format!("{hours}h{:02}m", minutes % 60),
+        _ => format!("{}d{:02}h", hours / 24, hours % 24),
     }
 }
 

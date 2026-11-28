@@ -4,7 +4,6 @@ use std::{fs, process};
 
 use maek_core::health::Thresholds;
 use maek_core::model::{Observation, Sample, StreamSpec, Unreachable};
-use maek_history::{StreamSummary, Window};
 
 use super::*;
 
@@ -52,6 +51,10 @@ impl Drop for TempFile {
 
 fn writer(file: &TempFile, start: SystemTime) -> HistoryWriter {
     HistoryWriter::start(Target::File(Some(file.0.clone())), start)
+}
+
+fn id(url: &str) -> StreamId {
+    StreamId::from_url(url)
 }
 
 #[test]
@@ -161,4 +164,61 @@ fn turning_history_off_wins_over_demo_and_demo_never_uses_the_file() {
         target(&["maek", "rtp://239.1.1.1:5004"], custom),
         Target::File(Some(path)) if path == Path::new("/srv/maek.sqlite3")
     ));
+}
+
+fn summary(name: &str, url: &str) -> StreamSummary {
+    StreamSummary {
+        stream: id(url),
+        name: name.into(),
+        down: Duration::ZERO,
+        unmeasured: Duration::ZERO,
+        degraded: Duration::ZERO,
+        paused: Duration::ZERO,
+        incidents: 0,
+        last_incident: None,
+    }
+}
+
+/// A day, a week and a month of two streams. Only down and unmeasured time
+/// count as downtime.
+fn windows() -> Vec<Vec<StreamSummary>> {
+    let dock = summary("dock, east", "rtp://239.1.1.1:5004");
+    let lobby = |down: u64, unmeasured: u64, incidents| StreamSummary {
+        down: Duration::from_secs(down),
+        unmeasured: Duration::from_secs(unmeasured),
+        degraded: Duration::from_secs(600),
+        paused: Duration::from_secs(900),
+        incidents,
+        last_incident: Some(UNIX_EPOCH + Duration::from_secs(1_795_000_000)),
+        ..summary("lobby", "rtsp://cam/lobby")
+    };
+    vec![
+        vec![dock.clone(), lobby(0, 5, 1)],
+        vec![dock.clone(), lobby(3_600, 5, 2)],
+        vec![dock, lobby(3_600, 400_000, 3)],
+    ]
+}
+
+#[test]
+fn the_table_lines_up_durations_like_the_for_column() {
+    assert_eq!(
+        table(&windows()),
+        "\
+NAME        24H DOWN  24H INCIDENTS  7D DOWN  7D INCIDENTS  30D DOWN  30D INCIDENTS  LAST INCIDENT
+dock, east        0s              0       0s             0        0s              0  —
+lobby             5s              1    1h00m             2     4d16h              3  2026-11-18T11:06:40Z
+"
+    );
+}
+
+#[test]
+fn csv_has_the_same_columns_in_whole_seconds() {
+    assert_eq!(
+        csv(&windows()),
+        "\
+NAME,24H DOWN,24H INCIDENTS,7D DOWN,7D INCIDENTS,30D DOWN,30D INCIDENTS,LAST INCIDENT
+\"dock, east\",0,0,0,0,0,0,
+lobby,5,1,3605,2,403600,3,2026-11-18T11:06:40Z
+"
+    );
 }

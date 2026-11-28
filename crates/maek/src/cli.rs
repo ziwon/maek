@@ -55,6 +55,21 @@ pub struct Cli {
 pub enum Command {
     /// Find RTSP and RTP streams in captured traffic and print them as config
     Sense(SenseArgs),
+    /// Show how long each stream was down, and how often, over the last day,
+    /// week and month
+    History(HistoryArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct HistoryArgs {
+    /// History file to read [default: the config's history_path, or
+    /// ~/.local/state/maek/history.sqlite3]
+    #[arg(long, value_name = "PATH")]
+    pub db: Option<PathBuf>,
+
+    /// Print comma-separated values, with durations in whole seconds
+    #[arg(long)]
+    pub csv: bool,
 }
 
 /// A build without capture support parses these only to say so.
