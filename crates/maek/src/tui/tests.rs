@@ -507,7 +507,11 @@ fn a_trend_within_one_bar_level_is_a_steady_line_in_the_style_of_its_row() {
     ]);
     tui.observe("gap", measured(1000.0, 0.0), noon());
     tui.observe("gap", measured(1100.0, 0.0), noon());
-    tui.observe("gap", Observation::Unmeasured(Unmeasured::NoPackets), noon());
+    tui.observe(
+        "gap",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        noon(),
+    );
     tui.observe("gap", measured(1050.0, 0.0), noon());
     // An old peak outside the trend window sets the scale, not the window.
     tui.observe("settled", measured(6000.0, 0.0), noon());
@@ -853,6 +857,58 @@ fn detail_gives_the_reason_when_the_latest_observation_has_no_measurement() {
     }
 }
 
+/// The newest four cells of each row of the Detail chart of `metric`, top
+/// first.
+fn plot(screen: &[String], metric: &str) -> Vec<Vec<char>> {
+    let heading = screen
+        .iter()
+        .position(|line| line.starts_with(&format!(" {metric} ")))
+        .unwrap();
+    let next = screen[heading + 1..]
+        .iter()
+        .position(|line| line.chars().nth(1).is_some_and(char::is_alphabetic))
+        .unwrap();
+    // The last row before the next heading is the space between charts.
+    screen[heading + 1..heading + next]
+        .iter()
+        .map(|line| {
+            let cells: Vec<char> = line.chars().collect();
+            cells[cells.len() - 5..cells.len() - 1].to_vec()
+        })
+        .collect()
+}
+
+/// A measurement of 1000 kbps with this loss and jitter.
+fn rough(loss_pct: f64, jitter_ms: f64) -> Observation {
+    let Observation::Measured(sample) = measured(1000.0, loss_pct) else {
+        unreachable!()
+    };
+    Observation::Measured(Sample {
+        jitter_ms,
+        ..sample
+    })
+}
+
+#[test]
+fn detail_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
+    let mut tui = Tui::cameras();
+    for (loss, jitter) in [(0.0, 3.0), (1.25, 12.5), (2.5, 25.0), (5.0, 100.0)] {
+        tui.observe("lobby", rough(loss, jitter), noon());
+    }
+    let _ = tui.type_keys("2");
+    let screen = tui.screen(noon());
+    let rows = |metric: &str| -> Vec<String> {
+        let rows = plot(&screen, metric);
+        rows.iter().map(|row| row.iter().collect()).collect()
+    };
+    // Loss reaches half of loss_down_pct, and a measured zero still draws.
+    assert_eq!(rows("loss"), ["    ", "▁▂▄█"]);
+    assert!(line(&screen, " loss ").contains("5.0%   min 0.0%   max 5.0%"));
+    // Jitter goes past jitter_degraded_ms, so the top is its own peak.
+    assert_eq!(rows("jitter"), ["   █", "▁▂▄█"]);
+    assert!(line(&screen, " jitter ").contains("100.0 ms   min 3.0 ms   max 100.0 ms"));
+}
+
 #[test]
 fn detail_charts_put_the_newest_observation_right_and_leave_gaps() {
     let mut tui = Tui::cameras();
@@ -866,25 +922,7 @@ fn detail_charts_put_the_newest_observation_right_and_leave_gaps() {
     tui.observe("lobby", measured(2000.0, 0.0), noon());
     let _ = tui.type_keys("2");
     let screen = tui.screen(noon());
-
-    let plot = |metric: &str| -> Vec<Vec<char>> {
-        let heading = screen
-            .iter()
-            .position(|line| line.starts_with(&format!(" {metric} ")))
-            .unwrap();
-        let next = screen[heading + 1..]
-            .iter()
-            .position(|line| line.chars().nth(1).is_some_and(char::is_alphabetic))
-            .unwrap();
-        // The last row before the next heading is the space between charts.
-        screen[heading + 1..heading + next]
-            .iter()
-            .map(|line| {
-                let cells: Vec<char> = line.chars().collect();
-                cells[cells.len() - 5..cells.len() - 1].to_vec()
-            })
-            .collect()
-    };
+    let plot = |metric: &str| plot(&screen, metric);
     let heights = |rows: &[Vec<char>]| -> Vec<usize> {
         (0..4)
             .map(|x| rows.iter().filter(|row| row[x] != ' ').count())
@@ -2105,7 +2143,7 @@ fn a_strip_under_the_table_shows_the_selected_stream_while_the_table_keeps_its_r
     assert_eq!(
         charts,
         format!(
-            "   bitrate █{0} 1211 kbps     loss █{0} 3.9%      jitter █{0} 2.5 ms",
+            "   bitrate █{0} 1211 kbps     loss ▄{0} 3.9%      jitter ▁{0} 2.5 ms",
             " ".repeat(15)
         )
     );
@@ -2127,6 +2165,46 @@ fn a_strip_under_the_table_shows_the_selected_stream_while_the_table_keeps_its_r
     tui.height = 24;
     let _ = tui.type_keys("2");
     assert!(!tui.screen(noon()).concat().contains("down for"));
+}
+
+#[test]
+fn the_strip_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
+    let specs =
+        || ["calm", "under", "over"].map(|n| StreamSpec::new(n, format!("rtsp://{n}/live")));
+    let observed = [
+        ("calm", [(0.0, 1.0), (0.3, 3.0), (0.1, 2.0)]),
+        ("under", [(1.25, 6.25), (2.5, 12.5), (5.0, 25.0)]),
+        ("over", [(5.0, 25.0), (10.0, 50.0), (20.0, 100.0)]),
+    ];
+    let looser = Thresholds {
+        loss_down_pct: 40.0,
+        ..Thresholds::default()
+    };
+    for (limits, loss) in [
+        (Thresholds::default(), ["▁▁▁", "▂▃▅", "▃▅█"]),
+        (looser, ["▁▁▁", "▁▁▂", "▂▃▅"]),
+    ] {
+        let mut tui = Tui::limited(specs(), limits);
+        for (name, values) in observed {
+            for (loss, jitter) in values {
+                tui.observe(name, rough(loss, jitter), noon());
+            }
+        }
+        for (index, (name, _)) in observed.iter().enumerate() {
+            let (title, charts) = strip(&tui.screen(noon())).unwrap();
+            assert!(title.starts_with(&format!(" {name} ")), "{title}");
+            let chart = |metric: &str| -> String {
+                let label = format!(" {metric} ");
+                let at = charts.find(&label).unwrap() + label.len();
+                charts[at..].chars().take(3).collect()
+            };
+            assert_eq!(chart("bitrate"), "███", "{name} under {limits:?}");
+            assert_eq!(chart("loss"), loss[index], "{name} under {limits:?}");
+            let jitter = ["▁▁▁", "▂▃▅", "▃▅█"][index];
+            assert_eq!(chart("jitter"), jitter, "{name} under {limits:?}");
+            let _ = tui.type_keys("j");
+        }
+    }
 }
 
 #[test]
@@ -2162,7 +2240,7 @@ fn a_stream_without_a_value_shows_a_dash_and_no_loss_bar() {
     let words: Vec<&str> = charts.split_whitespace().collect();
     assert_eq!(
         words,
-        ["bitrate", "█", "—", "loss", "█", "—", "jitter", "█", "—"]
+        ["bitrate", "█", "—", "loss", "▄", "—", "jitter", "▁", "—"]
     );
 }
 
