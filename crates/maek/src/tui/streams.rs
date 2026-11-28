@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::time::SystemTime;
 
 use maek_core::health::Health;
+use maek_core::model::Observation;
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -174,7 +175,7 @@ fn row(stream: &StreamState, now: SystemTime, down_pct: f64, theme: Theme) -> Ve
         loss_bar(LOSS.latest(stream), down_pct),
         measured(&JITTER),
         measured(&FPS),
-        bars(stream, &BITRATE, TREND_WIDTH),
+        trend(stream),
         info,
     ]
     .map(|text| Span::styled(text, style))
@@ -199,22 +200,48 @@ fn loss_bar(loss: Option<f64>, down_pct: f64) -> String {
     "█".repeat(filled) + &"░".repeat(LOSS_BAR - filled)
 }
 
-/// The last `width` observations of `metric`, a bar each, scaled from zero
-/// to the highest value in the stream's history but never to less than one
-/// unit, so that a stream with almost no loss draws low bars. A gap is an
-/// observation without a measurement.
-fn bars(stream: &StreamState, metric: &Metric, width: usize) -> String {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// The stream's last `width` observations, oldest first.
+fn recent(stream: &StreamState, width: usize) -> impl Iterator<Item = &Observation> + Clone {
     let history = stream.history();
-    let peak = history
-        .iter()
-        .filter_map(|o| metric.of(o))
-        .fold(1.0, f64::max);
-    history
-        .iter()
-        .skip(history.len().saturating_sub(width))
+    history.iter().skip(history.len().saturating_sub(width))
+}
+
+/// The highest value of `metric` in the stream's history, but never less
+/// than one unit, so that a stream with almost no loss draws low bars.
+fn peak(stream: &StreamState, metric: &Metric) -> f64 {
+    let history = stream.history().iter();
+    history.filter_map(|o| metric.of(o)).fold(1.0, f64::max)
+}
+
+/// The last `width` observations of `metric`, a bar each, scaled from zero
+/// to the stream's [`peak`]. A gap is an observation without a measurement.
+fn bars(stream: &StreamState, metric: &Metric, width: usize) -> String {
+    let peak = peak(stream, metric);
+    recent(stream, width)
         .map(|observation| match metric.of(observation) {
             Some(value) => BARS[((value / peak * BARS.len() as f64) as usize).min(BARS.len() - 1)],
+            None => ' ',
+        })
+        .collect()
+}
+
+/// The bitrate trend: a steady line while the bitrates in its window stay
+/// within one bar level of each other, so a steady stream says nothing, and
+/// bars once they move more, so a dip shows. A gap is an observation without
+/// a measurement in both.
+fn trend(stream: &StreamState) -> String {
+    let level = peak(stream, &BITRATE) / BARS.len() as f64;
+    let measured = recent(stream, TREND_WIDTH).filter_map(|o| BITRATE.of(o));
+    let low = measured.clone().fold(f64::INFINITY, f64::min);
+    let high = measured.fold(f64::NEG_INFINITY, f64::max);
+    if high - low >= level {
+        return bars(stream, &BITRATE, TREND_WIDTH);
+    }
+    recent(stream, TREND_WIDTH)
+        .map(|observation| match BITRATE.of(observation) {
+            Some(_) => '─',
             None => ' ',
         })
         .collect()
