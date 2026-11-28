@@ -103,6 +103,25 @@ pub fn bar(value: f64, top: f64) -> char {
     BARS[((value / top * BARS.len() as f64) as usize).min(BARS.len() - 1)]
 }
 
+/// A one-line trend of `values`: a steady line while they stay within one
+/// bar level of each other, so a steady value says nothing, and bars from
+/// zero to `top` once they move more, so a dip shows. A gap is a missing
+/// value in both.
+pub fn trend(values: &[Option<f64>], top: f64) -> String {
+    let measured = values.iter().flatten().copied();
+    let low = measured.clone().fold(f64::INFINITY, f64::min);
+    let high = measured.fold(f64::NEG_INFINITY, f64::max);
+    let steady = high - low < top / BARS.len() as f64;
+    values
+        .iter()
+        .map(|value| match value {
+            None => ' ',
+            Some(_) if steady => '─',
+            Some(value) => bar(*value, top),
+        })
+        .collect()
+}
+
 /// `4 healthy`, in the style of its health.
 pub fn count_span(health: Health, count: usize, theme: Theme) -> Span<'static> {
     let text = format!("{count} {}", crate::health_name(health));

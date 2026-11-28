@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::chrome::{self, BITRATE, Recording, Status, bar};
+use super::chrome::{self, BITRATE, Recording, Status};
 use super::panels::Note;
 use super::theme::Theme;
 
@@ -141,16 +141,15 @@ fn totals(streams: &[StreamState]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// The last `width` totals, a bar each, scaled from zero to the largest
-/// total. A gap is an observation where no stream measured anything.
+/// The trend of the last `width` totals, as the Streams view draws a
+/// stream's: a line while the total holds steady, and bars from zero to the
+/// largest total once it moves. A gap is an observation where no stream
+/// measured anything.
 fn chart(streams: &[StreamState], width: usize, theme: Theme) -> Span<'static> {
     let totals = totals(streams);
     let top = totals.iter().flatten().copied().fold(1.0, f64::max);
-    let shown = totals.iter().skip(totals.len().saturating_sub(width));
-    let cells: String = shown
-        .map(|total| total.map_or(' ', |kbps| bar(kbps, top)))
-        .collect();
-    Span::styled(cells, theme.dim())
+    let shown = &totals[totals.len().saturating_sub(width)..];
+    Span::styled(chrome::trend(shown, top), theme.dim())
 }
 
 /// Whether history records, and when alerts are configured, how many were

@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::chrome::{self, BARS, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED, bar};
+use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED, bar};
 use super::cycle;
 use super::panels::Note;
 use super::table::{self, Column};
@@ -201,24 +201,13 @@ fn bars(stream: &StreamState, metric: &Metric, width: usize, limits: &Thresholds
         .collect()
 }
 
-/// The bitrate trend: a steady line while the bitrates in its window stay
-/// within one bar level of each other, so a steady stream says nothing, and
-/// bars once they move more, so a dip shows. A gap is an observation without
-/// a measurement in both.
+/// The bitrate trend over the stream's last observations, scaled as Detail
+/// scales its bitrate chart.
 fn trend(stream: &StreamState, limits: &Thresholds) -> String {
-    let level = top(stream, &BITRATE, limits) / BARS.len() as f64;
-    let measured = recent(stream, TREND_WIDTH).filter_map(|o| BITRATE.of(o));
-    let low = measured.clone().fold(f64::INFINITY, f64::min);
-    let high = measured.fold(f64::NEG_INFINITY, f64::max);
-    if high - low >= level {
-        return bars(stream, &BITRATE, TREND_WIDTH, limits);
-    }
-    recent(stream, TREND_WIDTH)
-        .map(|observation| match BITRATE.of(observation) {
-            Some(_) => '─',
-            None => ' ',
-        })
-        .collect()
+    let bitrates: Vec<Option<f64>> = recent(stream, TREND_WIDTH)
+        .map(|observation| BITRATE.of(observation))
+        .collect();
+    chrome::trend(&bitrates, top(stream, &BITRATE, limits))
 }
 
 /// The Selected stream panel's title, the stream's name and URL, and how

@@ -561,10 +561,11 @@ fn the_summary_sums_the_bitrates_measured_now_and_charts_that_total_over_the_obs
     assert_eq!(style_at(&buffer, 2, "▅▃█").2, Modifier::DIM);
     assert_eq!(lines(&buffer)[1].find('█'), total.find('▅'));
 
-    // A paused stream measures nothing now, and its past counts for nothing.
+    // A paused stream measures nothing now, and its past counts for nothing,
+    // so the total holds steady and draws a line.
     let _ = tui.type_keys("jp");
     let total = tui.screen(noon())[2].clone();
-    assert!(total.starts_with("│ 1.0 Mbps    ███ "), "{total}");
+    assert!(total.starts_with("│ 1.0 Mbps    ─── "), "{total}");
 }
 
 #[test]
