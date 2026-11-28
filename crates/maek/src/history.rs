@@ -163,10 +163,8 @@ impl HistoryWriter {
                 let _ = writes.send(Write::Name(id.clone(), name.clone()));
             }
         }
-        let log = monitor.transitions();
-        let recorded = monitor.transitions_recorded();
-        let unsent = usize::try_from(recorded - self.sent).map_or(log.len(), |n| n.min(log.len()));
-        for change in log.range(log.len() - unsent..) {
+        let (changes, recorded) = monitor.transitions_since(self.sent);
+        for change in changes {
             let detail = crate::cause(change.cause);
             let _ = writes.send(Write::Change(change.clone(), detail));
         }

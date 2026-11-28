@@ -109,11 +109,14 @@ impl Monitor {
         &self.log.recent
     }
 
-    /// How many changes this monitor has recorded, including those
-    /// [`Monitor::transitions`] no longer holds. A caller that remembers the
-    /// count it last saw knows how many of the newest changes are new to it.
-    pub fn transitions_recorded(&self) -> u64 {
-        self.log.recorded
+    /// The changes recorded after the first `seen`, oldest first, and the
+    /// count to pass as `seen` next time, so a reader takes every change
+    /// once, whichever call made it. A reader more than 1000 changes behind
+    /// misses the oldest of them.
+    pub fn transitions_since(&self, seen: u64) -> (impl Iterator<Item = &Transition>, u64) {
+        let held = self.log.recent.len();
+        let new = self.log.recorded.saturating_sub(seen).min(held as u64) as usize;
+        (self.log.recent.range(held - new..), self.log.recorded)
     }
 
     /// Appends a stream, [`Health::Unknown`] since `at`.
@@ -350,11 +353,50 @@ mod tests {
         }
         let log = monitor.transitions();
         assert_eq!(log.len(), 1000);
-        assert_eq!(monitor.transitions_recorded(), 1002);
+        let (behind, recorded) = monitor.transitions_since(0);
+        assert_eq!((behind.count(), recorded), (1000, 1002));
         for (seconds, event) in (2..1002).zip(log) {
             assert_eq!(event.at, at(seconds));
             assert_eq!(&event.stream, if seconds % 2 == 0 { &a } else { &b });
         }
+    }
+
+    #[test]
+    fn a_reader_gets_each_change_once_from_every_source() {
+        let mut monitor = monitor();
+        let a = monitor.streams()[0].spec.id.clone();
+        let mut seen = 0;
+        let mut read = |monitor: &Monitor| {
+            let (changes, next) = monitor.transitions_since(seen);
+            let changes: Vec<_> = changes.map(|change| (change.from, change.to)).collect();
+            seen = next;
+            changes
+        };
+        assert_eq!(read(&monitor), []);
+
+        monitor.record(&a, measured(0.0), at(1));
+        monitor.record(&a, measured(0.0), at(2));
+        assert_eq!(read(&monitor), [(Health::Unknown, Health::Healthy)]);
+        assert_eq!(read(&monitor), []);
+
+        monitor.pause(&a, at(3));
+        monitor.resume(&a, at(4));
+        monitor.record(&a, measured(3.0), at(5));
+        assert_eq!(
+            read(&monitor),
+            [
+                (Health::Healthy, Health::Paused),
+                (Health::Paused, Health::Unknown),
+                (Health::Unknown, Health::Degraded),
+            ]
+        );
+
+        for i in 0..1001 {
+            monitor.record(&a, measured(if i % 2 == 0 { 0.0 } else { 3.0 }), at(6 + i));
+        }
+        let behind = read(&monitor);
+        assert_eq!(behind.len(), 1000);
+        assert_eq!(behind.last(), Some(&(Health::Degraded, Health::Healthy)));
     }
 
     #[test]
