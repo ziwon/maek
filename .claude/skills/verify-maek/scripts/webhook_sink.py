@@ -2,9 +2,10 @@
 """A webhook receiver, to catch the alerts maek sends.
 
 Verification fixture only. It answers every POST, on any path, with --status
-(default 204), and logs each one to --log as one JSON object per line: the
-time, the path, the Content-Type, and the body, parsed when it is JSON. Any
-other method gets 405 and is logged the same way.
+(default 204) after --delay seconds (default 0), and logs each one to --log
+as one JSON object per line: the time it arrived, the path, the
+Content-Type, and the body, parsed when it is JSON. Any other method gets
+405 and is logged the same way.
 """
 
 import argparse
@@ -43,8 +44,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = raw
         status = self.server.options.status
-        self.server.log({"method": "POST", "path": self.path, "content_type": self.headers.get("Content-Type"),
-                         "body": body, "status": status})
+        arrived = round(time.time(), 3)
+        time.sleep(self.server.options.delay)
+        self.server.log({"t": arrived, "method": "POST", "path": self.path,
+                         "content_type": self.headers.get("Content-Type"), "body": body, "status": status})
         self.send_response(status)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -68,6 +71,7 @@ def main() -> int:
     parser.add_argument("--port-file", help="write the bound port here once listening")
     parser.add_argument("--log", help="append one JSON line per request here")
     parser.add_argument("--status", type=int, default=204, help="the status every POST gets (default 204)")
+    parser.add_argument("--delay", type=float, default=0.0, help="seconds to wait before answering a POST")
     options = parser.parse_args()
 
     server = Sink((options.host, options.port), options)
@@ -75,7 +79,8 @@ def main() -> int:
     if options.port_file:
         with open(options.port_file, "w") as handle:
             handle.write(f"{port}\n")
-    print(f"READY webhook_sink http://{options.host}:{port}/ status={options.status}", flush=True)
+    print(f"READY webhook_sink http://{options.host}:{port}/ status={options.status} delay={options.delay}",
+          flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

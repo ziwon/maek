@@ -34,7 +34,8 @@ usage: maekctl <command> [args]
                                       evidence/LABEL.rows.txt; with no file, list the state dir
   cli LABEL [--lines N] [--secs S] -- MAEK_ARGS...
                                       run `maek MAEK_ARGS` isolated; keep the first N stdout lines
-                                      (default all) and stop it after S seconds (default 15);
+                                      (default all) and stop it with SIGTERM after S seconds
+                                      (default 15), and SIGKILL 12 s later;
                                       records evidence/LABEL.{cmd,stdout,stderr,exit}
   tui start [--size WxH] -- MAEK_ARGS...
                                       start the TUI in a private tmux server (default 140x24)
@@ -257,10 +258,10 @@ cmd_cli() {
   } >"$base.cmd"
   set +e
   if [[ "$lines" -gt 0 ]]; then
-    (cd "$ROOT" && isolated_env timeout -k 2 "$secs" "$BIN" "$@" 2>"$base.stderr" | head -n "$lines" >"$base.stdout"
+    (cd "$ROOT" && isolated_env timeout -k 12 "$secs" "$BIN" "$@" 2>"$base.stderr" | head -n "$lines" >"$base.stdout"
      exit "${PIPESTATUS[0]}")
   else
-    (cd "$ROOT" && isolated_env timeout -k 2 "$secs" "$BIN" "$@" >"$base.stdout" 2>"$base.stderr")
+    (cd "$ROOT" && isolated_env timeout -k 12 "$secs" "$BIN" "$@" >"$base.stdout" 2>"$base.stderr")
   fi
   status=$?
   set -e
