@@ -1170,6 +1170,27 @@ fn a_resumed_stream_shows_no_values_until_it_is_observed_again() {
 }
 
 #[test]
+fn detail_headings_of_a_resumed_stream_show_no_latest_value_until_it_is_observed_again() {
+    let mut tui = Tui::cameras();
+    tui.observe("dock", sample(1200.0, 0.4, Some(25.0)), noon());
+    let _ = tui.type_keys("jpp2");
+
+    let screen = tui.screen(noon());
+    assert_eq!(screen[3].trim_end(), " ? unknown   for 0s");
+    assert_eq!(
+        line(&screen, " bitrate ").trim_end(),
+        " bitrate  —   min 1200 kbps   max 1200 kbps"
+    );
+
+    tui.observe("dock", sample(900.0, 0.0, Some(30.0)), noon());
+    let screen = tui.screen(noon());
+    assert_eq!(
+        line(&screen, " bitrate ").trim_end(),
+        " bitrate  900 kbps   min 900 kbps   max 1200 kbps"
+    );
+}
+
+#[test]
 fn health_sort_lists_paused_streams_after_healthy_ones() {
     let mut tui = Tui::new(&[
         ("attic", "rtsp://cam-a/live"),
