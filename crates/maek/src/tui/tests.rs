@@ -91,6 +91,7 @@ impl Tui {
             &mut self.ui,
             &mut self.source,
             &self.history,
+            &[],
             noon(),
         );
         reply.recv().unwrap().status()

@@ -275,6 +275,10 @@ impl HistoryWriter {
         self.error.get().map(String::as_str)
     }
 
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Asks the writer's thread for every stream's history at `now`, after
     /// the writes sent before. `None` when history is off.
     pub fn read(&self, now: SystemTime) -> Option<Reading> {

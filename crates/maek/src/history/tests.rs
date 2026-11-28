@@ -295,11 +295,13 @@ fn reading_says_when_history_is_off_or_why_it_stopped() {
             .read(at(1))
             .is_none()
     );
+    assert!(!HistoryWriter::start(Target::Off, at(0)).enabled());
 
     let blocker = TempFile::new("history-read-blocker");
     fs::write(&blocker.0, "not a directory").unwrap();
     let path = blocker.0.join("history.sqlite3");
     let history = HistoryWriter::start(Target::File(Some(path.clone())), at(0));
+    assert!(history.enabled());
     let error = read_now(&history, at(1)).unwrap_err();
     assert!(
         error.starts_with(&format!("history stopped: cannot open {}", path.display())),

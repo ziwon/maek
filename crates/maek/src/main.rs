@@ -214,7 +214,13 @@ fn run_headless(
     let mut stdout = io::stdout().lock();
     let mut reported = false;
     'run: while !stop.load(Ordering::Relaxed) {
-        let changes = requests.answer(monitor, &mut source, &history, SystemTime::now());
+        let changes = requests.answer(
+            monitor,
+            &mut source,
+            &history,
+            alerts.deliveries(),
+            SystemTime::now(),
+        );
         for change in changes.iter().filter(|_| events) {
             let name = api::name_of(monitor, &change.stream);
             if writeln!(stdout, "{}", event_line(name, change)).is_err() {

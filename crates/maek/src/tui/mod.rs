@@ -24,7 +24,7 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::POLL_PERIOD;
 use crate::api::Requests;
 use crate::history::HistoryWriter;
-use crate::notify::Alerts;
+use crate::notify::{Alerts, Delivery};
 use crate::source::{self, Source};
 pub use chrome::health_duration;
 use prompt::Prompt;
@@ -71,7 +71,15 @@ fn event_loop(
     let mut ui = Ui::default();
     loop {
         let now = SystemTime::now();
-        serve(requests, monitor, &mut ui, &mut source, history, now);
+        serve(
+            requests,
+            monitor,
+            &mut ui,
+            &mut source,
+            history,
+            alerts.deliveries(),
+            now,
+        );
         for (id, observation) in source.drain() {
             observe(monitor, &mut ui, &id, observation, now);
         }
@@ -121,10 +129,13 @@ fn serve(
     ui: &mut Ui,
     source: &mut Source,
     history: &HistoryWriter,
+    deliveries: &[Delivery],
     at: SystemTime,
 ) {
     let anchor = ui.anchor(monitor);
-    let changes = requests.answer(monitor, source, history, at).len();
+    let changes = requests
+        .answer(monitor, source, history, deliveries, at)
+        .len();
     if let Some(anchor) = anchor {
         ui.restore(monitor, anchor);
     }

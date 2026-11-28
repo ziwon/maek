@@ -18,6 +18,7 @@ use serde_json::json;
 use tiny_http::{Header, Server};
 
 use crate::history::{HistoryWriter, Reading, StreamHistory};
+use crate::notify::Delivery;
 use crate::source::{self, Source};
 
 const EVENTS_DEFAULT: usize = 100;
@@ -42,6 +43,7 @@ enum ApiCommand {
         limit: usize,
     },
     History,
+    Status,
 }
 
 /// The bearer token every API request must carry. `Debug` hides it.
@@ -115,11 +117,12 @@ impl Requests {
         monitor: &mut Monitor,
         source: &mut Source,
         history: &HistoryWriter,
+        deliveries: &[Delivery],
         at: SystemTime,
     ) -> Vec<Transition> {
         let mut changes = Vec::new();
         for Call { command, reply } in self.0.try_iter() {
-            let (answer, change) = apply(command, monitor, source, history, at);
+            let (answer, change) = apply(command, monitor, source, history, deliveries, at);
             changes.extend(change);
             let _ = reply.send(answer);
         }
@@ -233,10 +236,11 @@ fn parse(method: &str, url: &str, body: &[u8]) -> Result<ApiCommand, Reply> {
             limit: limit(query)?,
         },
         (["", "v1", "history"], "GET") => ApiCommand::History,
+        (["", "v1", "status"], "GET") => ApiCommand::Status,
         (["", "v1", "streams"], _) => return Err(wrong_method("GET, POST")),
         (["", "v1", "streams", _], _) => return Err(wrong_method("DELETE")),
         (["", "v1", "streams", _, "pause" | "resume"], _) => return Err(wrong_method("POST")),
-        (["", "v1", "events" | "history"], _) => return Err(wrong_method("GET")),
+        (["", "v1", "events" | "history" | "status"], _) => return Err(wrong_method("GET")),
         _ => return Err(not_found()),
     };
     Ok(command)
@@ -318,13 +322,15 @@ fn limit(query: &str) -> Result<usize, Reply> {
     }
 }
 
-/// Carries out a command on the monitor and the source, or reads the
-/// history. Returns the answer, and the health change it made, if any.
+/// Carries out a command on the monitor and the source, or reads the history
+/// and the deliveries. Returns the answer, and the health change it made, if
+/// any.
 fn apply(
     command: ApiCommand,
     monitor: &mut Monitor,
     source: &mut Source,
     history: &HistoryWriter,
+    deliveries: &[Delivery],
     at: SystemTime,
 ) -> (Answer, Option<Transition>) {
     let (reply, change) = match command {
@@ -334,6 +340,10 @@ fn apply(
                 Answer::History,
             );
             return (answer, None);
+        }
+        ApiCommand::Status => {
+            let status = StatusView::of(history, deliveries);
+            (Reply::json(200, &status), None)
         }
         ApiCommand::ListStreams => {
             let streams: Vec<StreamView> = monitor.streams().iter().map(StreamView::of).collect();
@@ -549,6 +559,54 @@ impl WindowView {
             degraded_secs: summary.degraded.as_secs(),
             paused_secs: summary.paused.as_secs(),
             incidents: summary.incidents,
+        }
+    }
+}
+
+/// The trouble a front end shows: whether history records, and how alerts
+/// to each webhook fared.
+#[derive(Serialize)]
+struct StatusView<'a> {
+    history: HistoryStatus<'a>,
+    alerts: AlertsStatus<'a>,
+}
+
+#[derive(Serialize)]
+struct HistoryStatus<'a> {
+    enabled: bool,
+    error: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct AlertsStatus<'a> {
+    webhooks: Vec<WebhookStatus<'a>>,
+}
+
+#[derive(Serialize)]
+struct WebhookStatus<'a> {
+    host: &'a str,
+    sent: u64,
+    failed: u64,
+    last_error: Option<&'a str>,
+}
+
+impl<'a> StatusView<'a> {
+    fn of(history: &'a HistoryWriter, deliveries: &'a [Delivery]) -> Self {
+        let webhooks = deliveries
+            .iter()
+            .map(|delivery| WebhookStatus {
+                host: &delivery.origin,
+                sent: delivery.sent,
+                failed: delivery.failed,
+                last_error: delivery.last_error.as_deref(),
+            })
+            .collect();
+        Self {
+            history: HistoryStatus {
+                enabled: history.enabled(),
+                error: history.error(),
+            },
+            alerts: AlertsStatus { webhooks },
         }
     }
 }

@@ -120,9 +120,69 @@ struct Sending {
     alerter: Alerter,
     /// One per webhook, so a dead webhook never holds up another.
     queues: Vec<Queue>,
-    failures: Receiver<String>,
+    /// One per webhook, in the order of `queues`.
+    deliveries: Vec<Delivery>,
+    /// What became of each alert, by the index of its webhook.
+    outcomes: Receiver<(usize, Result<(), Failure>)>,
     /// Set when maek stops: no attempt starts after it.
     deadline: Arc<OnceLock<Instant>>,
+}
+
+/// How the alerts to one webhook fared since maek started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    /// The webhook's scheme, host and port, never its path.
+    pub origin: String,
+    pub sent: u64,
+    pub failed: u64,
+    /// Why the newest alert failed, until a later one is delivered.
+    pub last_error: Option<String>,
+}
+
+impl Delivery {
+    pub fn new(origin: String) -> Self {
+        Self {
+            origin,
+            sent: 0,
+            failed: 0,
+            last_error: None,
+        }
+    }
+
+    /// Counts one alert, delivered or failed for the reason given.
+    pub fn record(&mut self, outcome: Result<(), String>) {
+        match outcome {
+            Ok(()) => self.sent += 1,
+            Err(_) => self.failed += 1,
+        }
+        self.last_error = outcome.err();
+    }
+}
+
+/// Why an alert did not reach its webhook.
+#[derive(Debug)]
+struct Failure {
+    /// Fewer than [`ATTEMPTS`] when maek stopped first.
+    attempts: usize,
+    /// What went wrong on the last attempt, or that maek stopped before the
+    /// first.
+    reason: String,
+}
+
+impl Failure {
+    /// The line headless prints for it.
+    fn message(&self, origin: &str) -> String {
+        let Self { attempts, reason } = self;
+        if *attempts == 0 {
+            format!("alert to {origin} not sent: {reason}")
+        } else if *attempts < ATTEMPTS {
+            format!(
+                "alert to {origin} failed after {attempts} of {ATTEMPTS} attempts, then maek stopped: {reason}"
+            )
+        } else {
+            format!("alert to {origin} failed after {attempts} attempts: {reason}")
+        }
+    }
 }
 
 /// The bodies waiting for one webhook, and the thread that POSTs them.
@@ -137,12 +197,14 @@ pub fn start(alerting: Option<Alerting>) -> Result<Alerts> {
     let Some(Alerting { rules, webhooks }) = alerting else {
         return Ok(Alerts(None));
     };
-    let (failed, failures) = mpsc::channel();
+    let (settled, outcomes) = mpsc::channel();
     let deadline = Arc::new(OnceLock::new());
     let mut queues = Vec::with_capacity(webhooks.len());
-    for Webhook { url, format } in webhooks {
+    let mut deliveries = Vec::with_capacity(webhooks.len());
+    for (index, Webhook { url, format }) in webhooks.into_iter().enumerate() {
+        deliveries.push(Delivery::new(url.to_string()));
         let (bodies, queued) = mpsc::channel::<String>();
-        let failed = failed.clone();
+        let settled = settled.clone();
         let stop = Arc::clone(&deadline);
         let thread = std::thread::Builder::new()
             .name("alerts".into())
@@ -154,9 +216,7 @@ pub fn start(alerting: Option<Alerting>) -> Result<Alerts> {
                     .build()
                     .into();
                 for body in queued {
-                    if let Err(failure) = deliver(&agent, &url, &body, &stop) {
-                        let _ = failed.send(failure);
-                    }
+                    let _ = settled.send((index, deliver(&agent, &url, &body, &stop)));
                 }
             })
             .context("cannot start an alerts thread")?;
@@ -169,9 +229,26 @@ pub fn start(alerting: Option<Alerting>) -> Result<Alerts> {
     Ok(Alerts(Some(Sending {
         alerter: Alerter::new(rules),
         queues,
-        failures,
+        deliveries,
+        outcomes,
         deadline,
     })))
+}
+
+impl Sending {
+    /// Counts the alerts settled since the last call, and returns the line
+    /// for each one that failed.
+    fn settle(&mut self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (index, outcome) in self.outcomes.try_iter() {
+            let delivery = &mut self.deliveries[index];
+            if let Err(failure) = &outcome {
+                failures.push(failure.message(&delivery.origin));
+            }
+            delivery.record(outcome.map_err(|failure| failure.reason));
+        }
+        failures
+    }
 }
 
 impl Alerts {
@@ -187,7 +264,15 @@ impl Alerts {
                 let _ = queue.bodies.send(body(queue.format, &alert, name));
             }
         }
-        sending.failures.try_iter().collect()
+        sending.settle()
+    }
+
+    /// Each webhook's deliveries, in config order, as of the last
+    /// [`update`](Self::update).
+    pub fn deliveries(&self) -> &[Delivery] {
+        self.0
+            .as_ref()
+            .map_or(&[], |sending| sending.deliveries.as_slice())
     }
 
     /// Queues the alerts for the last changes, then waits until every queued
@@ -196,20 +281,17 @@ impl Alerts {
     /// [`TIMEOUT`]. Returns the deliveries that failed since the last call.
     pub fn close(mut self, monitor: &Monitor, now: SystemTime) -> Vec<String> {
         let mut failures = self.update(monitor, now);
-        let Some(sending) = self.0 else {
+        let Some(mut sending) = self.0 else {
             return failures;
         };
         let _ = sending.deadline.set(Instant::now() + GRACE);
         // Dropping a queue's sender lets its thread end once it is empty.
-        let threads: Vec<JoinHandle<()>> = sending
-            .queues
-            .into_iter()
-            .map(|queue| queue.thread)
-            .collect();
+        let threads: Vec<JoinHandle<()>> =
+            sending.queues.drain(..).map(|queue| queue.thread).collect();
         for thread in threads {
             let _ = thread.join();
         }
-        failures.extend(sending.failures.try_iter());
+        failures.extend(sending.settle());
         failures
     }
 }
@@ -222,9 +304,9 @@ fn deliver(
     url: &WebhookUrl,
     body: &str,
     stop: &OnceLock<Instant>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let mut attempts = 0;
-    let mut reason = String::new();
+    let mut reason = "maek stopped first".to_owned();
     for wait in iter::once(Duration::ZERO).chain(BACKOFF) {
         if !wait_unless_stopped(wait, stop) {
             break;
@@ -240,15 +322,7 @@ fn deliver(
             Err(error) => describe(&error),
         };
     }
-    Err(if attempts == 0 {
-        format!("alert to {url} not sent: maek stopped first")
-    } else if attempts < ATTEMPTS {
-        format!(
-            "alert to {url} failed after {attempts} of {ATTEMPTS} attempts, then maek stopped: {reason}"
-        )
-    } else {
-        format!("alert to {url} failed after {attempts} attempts: {reason}")
-    })
+    Err(Failure { attempts, reason })
 }
 
 /// Sleeps for `wait`, or until the deadline once maek is stopping. Returns
@@ -612,6 +686,72 @@ mod tests {
             started.elapsed() >= Duration::from_secs(3),
             "it waited between attempts"
         );
+    }
+
+    #[test]
+    fn deliveries_count_each_alert_and_keep_the_newest_failure_until_one_is_delivered() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let answering = std::thread::spawn(move || {
+            for status in [500, 500, 500, 204] {
+                let request = server
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .expect("an attempt arrives");
+                request.respond(tiny_http::Response::empty(status)).unwrap();
+            }
+        });
+        let mut alerts = alerts_to(
+            &format!("http://127.0.0.1:{port}/hook/secret"),
+            Format::Json,
+        );
+        let origin = format!("http://127.0.0.1:{port}");
+        let mut monitor = a_stream_down();
+        assert_eq!(
+            alerts.update(&monitor, SystemTime::now()),
+            Vec::<String>::new()
+        );
+        assert_eq!(alerts.deliveries(), [Delivery::new(origin.clone())]);
+
+        let settled = |alerts: &mut Alerts, monitor: &Monitor, count: u64| {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(10) {
+                alerts.update(monitor, SystemTime::now());
+                let delivery = &alerts.deliveries()[0];
+                if delivery.sent + delivery.failed == count {
+                    return delivery.clone();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("no alert settled");
+        };
+        assert_eq!(
+            settled(&mut alerts, &monitor, 1),
+            Delivery {
+                origin: origin.clone(),
+                sent: 0,
+                failed: 1,
+                last_error: Some("it answered 500".into()),
+            }
+        );
+
+        let lobby = monitor.streams()[0].spec.id.clone();
+        monitor.record(&lobby, measured(), SystemTime::now());
+        assert_eq!(
+            settled(&mut alerts, &monitor, 2),
+            Delivery {
+                origin,
+                sent: 1,
+                failed: 1,
+                last_error: None,
+            }
+        );
+        answering.join().unwrap();
+    }
+
+    #[test]
+    fn without_alerts_there_are_no_deliveries() {
+        assert_eq!(start(None).unwrap().deliveries(), []);
     }
 
     #[test]

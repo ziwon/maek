@@ -45,6 +45,7 @@ struct Front {
     /// Every health change the answers made, oldest first.
     changes: Vec<Transition>,
     history: HistoryWriter,
+    deliveries: Vec<Delivery>,
 }
 
 impl Front {
@@ -59,6 +60,7 @@ impl Front {
             requests,
             changes: Vec::new(),
             history: HistoryWriter::start(Target::Off, at(0)),
+            deliveries: Vec::new(),
         }
     }
 
@@ -73,9 +75,13 @@ impl Front {
     /// body, which is `null` when empty.
     fn call(&mut self, method: &str, url: &str, body: &str, at: SystemTime) -> (u16, Value) {
         let reply = self.client.send(method, url, body);
-        let changes = self
-            .requests
-            .answer(&mut self.monitor, &mut self.source, &self.history, at);
+        let changes = self.requests.answer(
+            &mut self.monitor,
+            &mut self.source,
+            &self.history,
+            &self.deliveries,
+            at,
+        );
         self.changes.extend(changes);
         let reply = reply.recv().unwrap();
         let body = reply
@@ -216,6 +222,7 @@ fn each_endpoint_parses_to_its_command() {
         ),
         ("GET", "/v1/history", "", ApiCommand::History),
         ("GET", "/v1/history?window=7d", "", ApiCommand::History),
+        ("GET", "/v1/status", "", ApiCommand::Status),
     ] {
         assert_eq!(
             parse(method, url, body.as_bytes()),
@@ -236,12 +243,14 @@ fn unknown_paths_wrong_methods_and_bad_ids_are_rejected() {
         ("POST", "/v1/streams/x/stop", 404, None),
         ("GET", "/v1/events/latest", 404, None),
         ("GET", "/v1/history/lobby", 404, None),
+        ("GET", "/v1/status/", 404, None),
         ("PUT", "/v1/streams", 405, Some("GET, POST")),
         ("GET", "/v1/streams/x", 405, Some("DELETE")),
         ("DELETE", "/v1/streams/x/pause", 405, Some("POST")),
         ("GET", "/v1/streams/x/resume", 405, Some("POST")),
         ("POST", "/v1/events", 405, Some("GET")),
         ("DELETE", "/v1/history", 405, Some("GET")),
+        ("POST", "/v1/status", 405, Some("GET")),
         ("DELETE", "/v1/streams/%ZZ", 400, None),
         ("DELETE", "/v1/streams/rtsp%3", 400, None),
         ("DELETE", "/v1/streams/%C3%28", 400, None),
@@ -746,7 +755,13 @@ fn the_server_checks_the_token_then_waits_for_the_front_end() {
 impl Front {
     /// Answers the server's requests once, as one pass of a front end's loop.
     fn answer_one_tick(&mut self, requests: &Requests, at: SystemTime) {
-        requests.answer(&mut self.monitor, &mut self.source, &self.history, at);
+        requests.answer(
+            &mut self.monitor,
+            &mut self.source,
+            &self.history,
+            &self.deliveries,
+            at,
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -823,6 +838,47 @@ fn history_is_404_when_off_and_503_once_stopped() {
             503,
             error("history is off: neither XDG_STATE_HOME nor HOME is set")
         )
+    );
+}
+
+#[test]
+fn status_shows_whether_history_records_and_how_each_webhook_fared() {
+    let mut front = Front::cameras();
+    assert_eq!(
+        front.get("/v1/status"),
+        serde_json::json!({
+            "history": {"enabled": false, "error": null},
+            "alerts": {"webhooks": []},
+        })
+    );
+
+    front.history = HistoryWriter::start(Target::File(None), at(0));
+    let mut failing = Delivery::new("http://127.0.0.1:5669".into());
+    failing.record(Ok(()));
+    failing.record(Err("connection refused".into()));
+    failing.record(Err("it answered 500".into()));
+    let mut recovered = Delivery::new("https://hooks.slack.com".into());
+    recovered.record(Err("no answer within 5 s".into()));
+    recovered.record(Ok(()));
+    front.deliveries = vec![failing, recovered];
+    assert_eq!(
+        front.get("/v1/status"),
+        serde_json::json!({
+            "history": {
+                "enabled": true,
+                "error": "history is off: neither XDG_STATE_HOME nor HOME is set",
+            },
+            "alerts": {"webhooks": [
+                {"host": "http://127.0.0.1:5669", "sent": 1, "failed": 2, "last_error": "it answered 500"},
+                {"host": "https://hooks.slack.com", "sent": 1, "failed": 1, "last_error": null},
+            ]},
+        })
+    );
+
+    front.history = HistoryWriter::start(Target::Memory, at(0));
+    assert_eq!(
+        front.get("/v1/status")["history"],
+        serde_json::json!({"enabled": true, "error": null})
     );
 }
 
