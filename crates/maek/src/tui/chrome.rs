@@ -78,6 +78,7 @@ pub fn header(
         left.push(count_span(health, count, theme));
     }
     let mut right: Vec<String> = total_bitrate(streams)
+        .map(|(number, unit)| format!("{number} {unit}"))
         .into_iter()
         .chain([time(now, zone)])
         .collect();
@@ -108,10 +109,7 @@ pub fn bar(value: f64, top: f64) -> char {
 /// zero to `top` once they move more, so a dip shows. A gap is a missing
 /// value in both.
 pub fn trend(values: &[Option<f64>], top: f64) -> String {
-    let measured = values.iter().flatten().copied();
-    let low = measured.clone().fold(f64::INFINITY, f64::min);
-    let high = measured.fold(f64::NEG_INFINITY, f64::max);
-    let steady = high - low < top / BARS.len() as f64;
+    let steady = steady(values, top);
     values
         .iter()
         .map(|value| match value {
@@ -120,6 +118,15 @@ pub fn trend(values: &[Option<f64>], top: f64) -> String {
             Some(value) => bar(*value, top),
         })
         .collect()
+}
+
+/// Whether `values` stay within one bar level of each other in a chart
+/// scaled to `top`, which [`trend`] draws as a line.
+pub fn steady(values: &[Option<f64>], top: f64) -> bool {
+    let measured = values.iter().flatten().copied();
+    let low = measured.clone().fold(f64::INFINITY, f64::min);
+    let high = measured.fold(f64::NEG_INFINITY, f64::max);
+    high - low < top / BARS.len() as f64
 }
 
 /// `4 healthy`, in the style of its health.
@@ -133,14 +140,15 @@ pub fn time(now: SystemTime, zone: &TimeZone) -> String {
     clock(now, zone, local_date(now, zone)) + zone_label(zone)
 }
 
-/// The sum of the bitrates the streams measure now, if any does.
-pub fn total_bitrate(streams: &[StreamState]) -> Option<String> {
+/// The sum of the bitrates the streams measure now, if any does, as a
+/// number and its unit.
+pub fn total_bitrate(streams: &[StreamState]) -> Option<(String, &'static str)> {
     let current = streams.iter().filter_map(|stream| BITRATE.latest(stream));
     let kbps = current.reduce(|sum, kbps| sum + kbps)?;
     Some(if kbps < 1000.0 {
-        format!("{kbps:.0} kbps")
+        (format!("{kbps:.0}"), "kbps")
     } else {
-        format!("{:.1} Mbps", kbps / 1000.0)
+        (format!("{:.1}", kbps / 1000.0), "Mbps")
     })
 }
 

@@ -42,10 +42,30 @@ impl Theme {
         }
     }
 
+    /// A health in the Summary panel, which shows the site's state at a
+    /// glance. Where a healthy row recedes, a healthy site shows in green,
+    /// so that a panel of healthy streams reads as fine rather than off.
+    /// Without colour it is drawn as a row would be.
+    pub fn site(self, health: Health) -> Style {
+        match health {
+            Health::Healthy if self.color => Style::new().fg(Color::Green),
+            _ => self.health(health),
+        }
+    }
+
+    /// How many streams are in a health, in the Summary panel: a bold
+    /// number in the health's colour there.
+    pub fn count(self, health: Health) -> Style {
+        self.site(health)
+            .remove_modifier(Modifier::DIM)
+            .add_modifier(Modifier::BOLD)
+    }
+
     /// A cell of the health meter for a stream in `health`: a block in the
-    /// health's style. Without colour a problem's cell shows its symbol, so
-    /// the meter reads without colour too. Paused and unknown cells are
-    /// shaded lighter in both, since their style can match healthy's.
+    /// health's colour in the Summary panel. Without colour a problem's cell
+    /// shows its symbol, so the meter reads without colour too. Paused and
+    /// unknown cells are shaded lighter in both, since without colour their
+    /// style matches healthy's.
     pub fn meter(self, health: Health) -> (&'static str, Style) {
         let cell = match health {
             Health::Healthy => "█",
@@ -54,7 +74,7 @@ impl Theme {
             _ if self.color => "█",
             problem => symbol(problem),
         };
-        (cell, self.health(health))
+        (cell, self.site(health))
     }
 
     /// A key on the help line, drawn as a chip. Reversed, it takes the
@@ -74,7 +94,8 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// The bar that marks the selected row.
+    /// What the eye should follow: the bar that marks the selected row, and
+    /// the total bitrate's trend while it moves.
     pub fn accent(self) -> Style {
         self.fg(Color::Cyan)
     }

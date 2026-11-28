@@ -6,11 +6,12 @@ use std::cmp::Ordering;
 use std::time::SystemTime;
 
 use jiff::tz::TimeZone;
+use maek_core::health::Health;
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 use super::chrome::{self, BITRATE, Recording, Status};
 use super::panels::Note;
@@ -30,18 +31,23 @@ const GAP: u16 = 3;
 /// Two lines: the stream count, the health meter and the count in each
 /// health, then the total bitrate, its chart, and the state of history and
 /// alerts. The meter and the chart start in the same column and fill the
-/// room the words leave them.
+/// room the words leave them. Each figure is a bold number before a dim
+/// label or unit, a count in its health's colour.
 pub fn render(frame: &mut Frame, area: Rect, monitor: &Monitor, status: &Status, theme: Theme) {
     let streams = monitor.streams();
-    let count = format!("{} streams", streams.len());
-    let total = chrome::total_bitrate(streams).unwrap_or_else(|| "—".into());
+    let count = figure(streams.len().to_string(), "streams", theme.strong(), theme);
+    let total = match chrome::total_bitrate(streams) {
+        Some((number, unit)) => figure(number, unit, theme.strong(), theme),
+        None => Line::styled("—", theme.dim()),
+    };
     let label_width = count.width().max(total.width()) as u16;
     let mut counts = Vec::new();
     for (index, (health, n)) in chrome::counts(streams).into_iter().enumerate() {
         if index > 0 {
             counts.push(Span::raw("  "));
         }
-        counts.push(chrome::count_span(health, n, theme));
+        let name = crate::health_name(health);
+        counts.extend(figure(n.to_string(), name, theme.count(health), theme).spans);
     }
 
     let start = area.x + 1;
@@ -58,10 +64,18 @@ pub fn render(frame: &mut Frame, area: Rect, monitor: &Monitor, status: &Status,
             _ => Line::from(chart(streams, fill, theme)),
         };
         let at = |x: u16, width: u16| Rect::new(x, y, width, 1).intersection(area);
-        frame.render_widget(Line::raw(label), at(start, label_width));
+        frame.render_widget(label, at(start, label_width));
         frame.render_widget(fill, at(fill_x, room));
         frame.render_widget(words, at(end.saturating_sub(words_width), words_width));
     }
+}
+
+/// `number` in `style`, then a space and `label`, dim.
+fn figure(number: String, label: &str, style: Style, theme: Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(number, style),
+        Span::styled(format!(" {label}"), theme.dim()),
+    ])
 }
 
 /// `width` cells split among the healths in proportion to their streams, in
@@ -149,21 +163,28 @@ fn chart(streams: &[StreamState], width: usize, theme: Theme) -> Span<'static> {
     let totals = totals(streams);
     let top = totals.iter().flatten().copied().fold(1.0, f64::max);
     let shown = &totals[totals.len().saturating_sub(width)..];
-    Span::styled(chrome::trend(shown, top), theme.dim())
+    let style = if chrome::steady(shown, top) {
+        theme.dim()
+    } else {
+        theme.accent()
+    };
+    Span::styled(chrome::trend(shown, top), style)
 }
 
-/// Whether history records, and when alerts are configured, how many were
-/// delivered and how many failed, across the webhooks.
+/// Whether history records, the word in green while it does, and when
+/// alerts are configured, how many were delivered and how many failed,
+/// across the webhooks.
 fn upkeep(status: &Status, theme: Theme) -> Vec<Span<'static>> {
-    let mut words = vec![match &status.history {
-        Recording::Off => Span::styled("history off", theme.dim()),
-        Recording::On => Span::styled("history on", theme.dim()),
-        Recording::Stopped(_) => Span::styled("history stopped", theme.error()),
-    }];
+    let state = match &status.history {
+        Recording::Off => Span::styled("off", theme.dim()),
+        Recording::On => Span::styled("on", theme.site(Health::Healthy)),
+        Recording::Stopped(_) => Span::styled("stopped", theme.error()),
+    };
+    let mut words = vec![Span::styled("history ", theme.dim()), state];
     if !status.webhooks.is_empty() {
         let sent: u64 = status.webhooks.iter().map(|delivery| delivery.sent).sum();
         let failed: u64 = status.webhooks.iter().map(|delivery| delivery.failed).sum();
-        words.push(Span::styled(format!("   alerts {sent} sent"), theme.dim()));
+        words.push(Span::raw(format!("   alerts {sent} sent")));
         if failed > 0 {
             words.push(Span::styled(format!(" · {failed} failed"), theme.error()));
         }
