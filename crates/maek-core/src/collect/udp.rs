@@ -9,8 +9,7 @@
 //! frame rate is reported.
 
 use std::convert::Infallible;
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -18,19 +17,14 @@ use std::time::Duration;
 use maek_proto::rtp::Packet;
 use maek_proto::sdp::static_clock_rate;
 use maek_proto::url::StreamUrl;
-use socket2::{Domain, Protocol, Socket, Type};
-use tokio::net::UdpSocket;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
 use super::End;
+use super::listener::Listener;
 use super::track::Track;
 use crate::model::{Observation, StreamId, Unmeasured, Unreachable};
 
 const DEFAULT_CLOCK: NonZeroU32 = NonZeroU32::new(90_000).unwrap();
-pub(super) const MAX_DATAGRAM: usize = 65_536;
-/// Room for bursts, so that this host dropping packets is not mistaken for
-/// the network losing them. The OS may grant less.
-const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 
 pub(super) async fn session(
     id: &StreamId,
@@ -39,10 +33,9 @@ pub(super) async fn session(
     observations: &Sender<(StreamId, Observation)>,
 ) -> Result<Infallible, End> {
     let address: IpAddr = url.host.parse().map_err(|_| Unreachable::BadUrl)?;
-    let socket = listen(address, url.port).map_err(|_| Unreachable::BindFailed)?;
+    let mut listener = Listener::bind(address, url.port).map_err(|_| Unreachable::BindFailed)?;
 
     let mut track: Option<Track> = None;
-    let mut datagram = vec![0; MAX_DATAGRAM];
     let started = Instant::now();
     let mut window_start = started;
     let mut report = interval_at(started + interval, interval);
@@ -50,9 +43,8 @@ pub(super) async fn session(
 
     loop {
         tokio::select! {
-            received = socket.recv(&mut datagram) => {
-                let len = received.map_err(|_| Unreachable::BindFailed)?;
-                let data = &datagram[..len];
+            received = listener.recv() => {
+                let data = received.map_err(|_| Unreachable::BindFailed)?;
                 if track.is_none()
                     && let Ok(first) = Packet::parse(data)
                 {
@@ -70,9 +62,10 @@ pub(super) async fn session(
                     .as_mut()
                     .and_then(|track| track.sample(now - window_start, None));
                 window_start = now;
-                let observation = match sample {
-                    Some(sample) => Observation::Measured(sample),
-                    None => Observation::Unmeasured(Unmeasured::NoPackets),
+                let observation = match (listener.dropped(), sample) {
+                    (true, _) => Observation::Unmeasured(Unmeasured::ReceiverDropped),
+                    (false, Some(sample)) => Observation::Measured(sample),
+                    (false, None) => Observation::Unmeasured(Unmeasured::NoPackets),
                 };
                 observations
                     .send((id.clone(), observation))
@@ -82,39 +75,9 @@ pub(super) async fn session(
     }
 }
 
-pub(super) fn listen(address: IpAddr, port: u16) -> io::Result<UdpSocket> {
-    let socket = Socket::new(
-        Domain::for_address(SocketAddr::new(address, port)),
-        Type::DGRAM,
-        Some(Protocol::UDP),
-    )?;
-    socket.set_nonblocking(true)?;
-    let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
-
-    if !address.is_multicast() {
-        socket.bind(&SocketAddr::new(address, port).into())?;
-        return UdpSocket::from_std(socket.into());
-    }
-
-    // Other receivers of the group on this host must be able to share the port.
-    socket.set_reuse_address(true)?;
-    // Binding to the group keeps out other groups that use the same port;
-    // Windows cannot bind to a multicast address.
-    let bind_address = match address {
-        _ if !cfg!(windows) => address,
-        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-    };
-    socket.bind(&SocketAddr::new(bind_address, port).into())?;
-    match address {
-        IpAddr::V4(group) => socket.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)?,
-        IpAddr::V6(group) => socket.join_multicast_v6(&group, 0)?,
-    }
-    UdpSocket::from_std(socket.into())
-}
-
 #[cfg(test)]
 mod tests {
+    use tokio::net::UdpSocket;
     use tokio::time::sleep;
 
     use super::super::testing::*;
@@ -156,28 +119,35 @@ mod tests {
 
     /// This runtime has one thread, so the collector reads nothing while the
     /// test sends a burst, and the burst overflows the collector's socket.
+    /// The stream goes on at once, so that the packet after the drops waits
+    /// behind the backlog, or after a pause, so that it comes once the
+    /// collector has read everything.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn packets_this_host_dropped_are_not_loss() {
-        let port = free_port();
-        let (_, inbox) = next(collect(format!("rtp://127.0.0.1:{port}"))).await;
-        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        for sequence in 0..OVERFLOW {
-            sender
-                .send_to(&full_rtp(sequence), ("127.0.0.1", port))
-                .unwrap();
-        }
-        tokio::spawn(async move {
-            let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            for sequence in OVERFLOW..u16::MAX {
-                let _ = sender
+        for pause in [Duration::ZERO, Duration::from_millis(100)] {
+            let port = free_port();
+            let (_, inbox) = next(collect(format!("rtp://127.0.0.1:{port}"))).await;
+            let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            for sequence in 0..OVERFLOW {
+                sender
                     .send_to(&full_rtp(sequence), ("127.0.0.1", port))
-                    .await;
-                sleep(Duration::from_millis(2)).await;
+                    .unwrap();
             }
-        });
+            let stream = tokio::spawn(async move {
+                sleep(pause).await;
+                let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                for sequence in OVERFLOW..u16::MAX {
+                    let _ = sender
+                        .send_to(&full_rtp(sequence), ("127.0.0.1", port))
+                        .await;
+                    sleep(Duration::from_millis(2)).await;
+                }
+            });
 
-        assert_drops_are_not_loss(&take(inbox, 5).await);
+            assert_drops_are_not_loss(&take(inbox, 5).await);
+            stream.abort();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

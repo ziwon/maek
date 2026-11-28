@@ -14,6 +14,9 @@ socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "macros"] }
 tokio-rustls.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32.0", default-features = false, features = ["socket", "uio", "net"] }
+
 [lints]
 workspace = true
 

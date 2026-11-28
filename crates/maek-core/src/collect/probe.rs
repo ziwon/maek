@@ -120,7 +120,7 @@ pub(super) async fn session(
     let stall_limit = MIN_STALL_LIMIT.max(interval * 3);
     let playing_since = Instant::now();
     let mut window_start = playing_since;
-    let mut last_measured = playing_since;
+    let mut last_heard = playing_since;
     let mut report = interval_at(playing_since + interval, interval);
     report.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // Half the timeout leaves room for one lost keepalive.
@@ -131,15 +131,20 @@ pub(super) async fn session(
         tokio::select! {
             received = delivery.receive(&mut connection, &mut track, playing_since) => received?,
             now = report.tick() => {
-                let observation = match track.sample(now - window_start, Some(setup_latency_ms)) {
-                    Some(sample) => {
-                        last_measured = now;
+                let sample = track.sample(now - window_start, Some(setup_latency_ms));
+                let observation = match (delivery.dropped(), sample) {
+                    (true, _) => {
+                        last_heard = now;
+                        Observation::Unmeasured(Unmeasured::ReceiverDropped)
+                    }
+                    (false, Some(sample)) => {
+                        last_heard = now;
                         Observation::Measured(sample)
                     }
-                    None if now - last_measured >= stall_limit => {
+                    (false, None) if now - last_heard >= stall_limit => {
                         return Err(Unmeasured::NoPackets.into());
                     }
-                    None => Observation::Unmeasured(Unmeasured::NoPackets),
+                    (false, None) => Observation::Unmeasured(Unmeasured::NoPackets),
                 };
                 window_start = now;
                 observations

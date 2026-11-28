@@ -6,10 +6,9 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 
 use maek_proto::rtsp::{Frame, Method, Response};
-use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
-use super::super::udp::{MAX_DATAGRAM, listen};
+use super::super::listener::Listener;
 use super::{Connection, End, Track, Unmeasured, Unreachable};
 use crate::model::RtspTransport;
 
@@ -17,12 +16,11 @@ pub(super) enum Delivery {
     /// RTP arrives on this interleaved channel.
     Interleaved(u8),
     Udp {
-        rtp: UdpSocket,
+        rtp: Listener,
         /// Bound so that the server's RTCP has somewhere to go, and read only
         /// so that it does not pile up.
-        rtcp: UdpSocket,
+        rtcp: Box<Listener>,
         server: Server,
-        buffer: Vec<u8>,
     },
 }
 
@@ -101,14 +99,12 @@ impl Delivery {
                         .ip(),
                     port: selected.server_port.map(|(rtp, _rtcp)| rtp),
                 };
-                let buffer = vec![0; MAX_DATAGRAM];
                 Ok((
                     setup,
                     Self::Udp {
                         rtp,
-                        rtcp,
+                        rtcp: Box::new(rtcp),
                         server,
-                        buffer,
                     },
                 ))
             }
@@ -132,24 +128,18 @@ impl Delivery {
                     track.packet(&payload, start.elapsed());
                 }
             }
-            Self::Udp {
-                rtp,
-                rtcp,
-                server,
-                buffer,
-            } => {
-                let mut ignored = [0; 1500];
+            Self::Udp { rtp, rtcp, server } => {
                 tokio::select! {
                     frame = connection.read_frame() => {
                         frame?;
                     }
-                    received = rtp.recv_from(buffer) => {
-                        let (len, from) = received.map_err(|_| Unreachable::BindFailed)?;
+                    received = rtp.recv_from() => {
+                        let (data, from) = received.map_err(|_| Unreachable::BindFailed)?;
                         if server.sent(from) {
-                            track.packet(&buffer[..len], start.elapsed());
+                            track.packet(data, start.elapsed());
                         }
                     }
-                    received = rtcp.recv(&mut ignored) => {
+                    received = rtcp.recv_from() => {
                         received.map_err(|_| Unreachable::BindFailed)?;
                     }
                 }
@@ -157,15 +147,24 @@ impl Delivery {
         }
         Ok(())
     }
+
+    /// Whether this host dropped RTP datagrams that the window since the
+    /// last call would have counted. Over TCP nothing is dropped.
+    pub(super) fn dropped(&mut self) -> bool {
+        match self {
+            Self::Interleaved(_) => false,
+            Self::Udp { rtp, .. } => rtp.dropped(),
+        }
+    }
 }
 
 /// An even port for RTP and the odd one above it for RTCP, as RFC 3550 §11
 /// asks.
-fn bind_pair(ip: IpAddr) -> io::Result<(UdpSocket, UdpSocket)> {
+fn bind_pair(ip: IpAddr) -> io::Result<(Listener, Listener)> {
     for _ in 0..32 {
-        let first = listen(ip, 0)?;
+        let first = Listener::bind(ip, 0)?;
         let port = first.local_addr()?.port();
-        match listen(ip, port ^ 1) {
+        match Listener::bind(ip, port ^ 1) {
             Ok(other) if port % 2 == 0 => return Ok((first, other)),
             Ok(other) => return Ok((other, first)),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
