@@ -209,6 +209,15 @@ impl Tui {
         lines(&self.view_buffer(now))
     }
 
+    /// The line that counts the streams by health: the Summary panel's
+    /// first, or the header that stands in for it.
+    fn counts(&self, now: SystemTime) -> String {
+        let screen = self.screen(now).into_iter();
+        let mut counting =
+            screen.filter(|line| line.contains(" streams ") && !line.starts_with('╭'));
+        counting.next().expect("no line counts the streams")
+    }
+
     /// The Views panel's top border, which ends with what it notes about
     /// the view.
     fn border(&self, now: SystemTime) -> String {
@@ -334,8 +343,7 @@ fn streams_view_renders_every_kind_of_row() {
         noon(),
     );
 
-    let screen = tui.screen(noon());
-    let summary = &screen[0];
+    let summary = &tui.counts(noon());
     assert!(summary.contains("3 streams"), "{summary}");
     assert!(summary.contains("1 healthy"), "{summary}");
     assert!(summary.contains("1 down"), "{summary}");
@@ -394,9 +402,334 @@ fn measure_site(tui: &mut Tui) {
 }
 
 #[test]
+fn the_summary_panel_is_titled_maek_with_the_time_at_the_right() {
+    let mut tui = site();
+    tui.width = 108;
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    let rule = "─".repeat(108 - "╭─ maek  13:05:06 ─╮".chars().count());
+    assert_eq!(screen[0], format!("╭─ maek {rule} 13:05:06 ─╮"));
+    assert_eq!(style_at(&buffer, 0, "maek").2, Modifier::BOLD);
+    assert_eq!(style_at(&buffer, 0, "13:05:06").2, Modifier::DIM);
+    assert_eq!(screen[3], format!("╰{}╯", "─".repeat(106)));
+
+    tui.zone = TimeZone::unknown();
+    assert!(tui.screen(noon())[0].ends_with(" 04:05:06 UTC ─╮"));
+}
+
+/// The health meter's runs of cells in the Summary panel: what each run
+/// draws, its colour, whether it is dim, and how many cells it takes.
+fn meter(buffer: &Buffer) -> Vec<(String, Color, bool, usize)> {
+    let mut runs: Vec<(String, Color, bool, usize)> = Vec::new();
+    for x in 0..buffer.area.width {
+        let cell = &buffer[(x, 1)];
+        if !["█", "▒", "░", "▲", "◌", "✖"].contains(&cell.symbol()) {
+            continue;
+        }
+        let dim = cell.modifier.contains(Modifier::DIM);
+        match runs.last_mut() {
+            Some((symbol, fg, was_dim, cells))
+                if symbol == cell.symbol() && *fg == cell.fg && *was_dim == dim =>
+            {
+                *cells += 1;
+            }
+            _ => runs.push((cell.symbol().to_owned(), cell.fg, dim, 1)),
+        }
+    }
+    runs
+}
+
+fn run(cell: &str, fg: Color, dim: bool, cells: usize) -> (String, Color, bool, usize) {
+    (cell.to_owned(), fg, dim, cells)
+}
+
+/// `count` streams named `cam-000` on.
+fn cameras(count: usize) -> Tui {
+    Tui::with(
+        (0..count).map(|i| StreamSpec::new(format!("cam-{i:03}"), format!("rtsp://cam-{i}/live"))),
+    )
+}
+
+#[test]
+fn the_meter_splits_its_cells_among_the_healths_in_proportion_with_a_cell_for_each() {
+    // At 108 columns the meter fills what is left of the 106 inside the
+    // border after a space, the stream count, 3 cells, then 3 cells, the
+    // counts and a space.
+    let mut tui = site();
+    tui.width = 108;
+    let buffer = tui.buffer(noon());
+    let line = &lines(&buffer)[1];
+    let counts = "4 healthy  1 degraded  1 down";
+    assert_eq!(
+        *line,
+        format!("│ 6 streams   {}   {counts} │", "█".repeat(60))
+    );
+    // 4, 1 and 1 of 6 streams in 60 cells.
+    assert_eq!(
+        meter(&buffer),
+        [
+            run("█", Color::Reset, true, 40),
+            run("█", Color::Yellow, false, 10),
+            run("█", Color::Red, false, 10),
+        ]
+    );
+    assert_eq!(style_at(&buffer, 1, "1 degraded").0, Color::Yellow);
+    assert_eq!(style_at(&buffer, 1, "4 healthy").2, Modifier::DIM);
+
+    // 97, 2 and 1 of 100 in 57 cells come to 55.3, 1.1 and 0.6, and the
+    // stream that is down still gets its cell.
+    let mut tui = cameras(100);
+    tui.width = 108;
+    for i in 0..100 {
+        let loss = match i {
+            97 | 98 => 3.0,
+            99 => 13.0,
+            _ => 0.1,
+        };
+        tui.observe(&format!("cam-{i:03}"), measured(4000.0, loss), noon());
+    }
+    let buffer = tui.buffer(noon());
+    assert!(lines(&buffer)[1].ends_with("   97 healthy  2 degraded  1 down │"));
+    assert_eq!(
+        meter(&buffer),
+        [
+            run("█", Color::Reset, true, 55),
+            run("█", Color::Yellow, false, 1),
+            run("█", Color::Red, false, 1),
+        ]
+    );
+
+    // One stream in trouble among 100: 68.3 and 0.7 of 69 cells.
+    for i in 97..99 {
+        tui.observe(&format!("cam-{i:03}"), measured(4000.0, 0.1), noon());
+    }
+    let buffer = tui.buffer(noon());
+    let healthy = run("█", Color::Reset, true, 68);
+    assert_eq!(meter(&buffer), [healthy, run("█", Color::Red, false, 1)]);
+
+    // 5 healthy and 1 paused of 6 in 70 cells: 58.3 and 11.7.
+    let mut tui = Tui::new(&SITE);
+    tui.width = 108;
+    for (name, _) in SITE {
+        tui.observe(name, measured(2000.0, 0.1), noon());
+    }
+    let buffer = tui.buffer(noon());
+    assert_eq!(meter(&buffer), [run("█", Color::Reset, true, 80)]);
+    let _ = tui.type_keys("p");
+    let buffer = tui.buffer(noon());
+    assert!(lines(&buffer)[1].ends_with("   5 healthy  1 paused │"));
+    assert_eq!(
+        meter(&buffer),
+        [
+            run("█", Color::Reset, true, 58),
+            run("▒", Color::DarkGray, false, 12),
+        ]
+    );
+}
+
+#[test]
+fn before_the_first_observation_the_summary_has_every_stream_unknown_and_no_total() {
+    let mut tui = Tui::new(&SITE);
+    tui.width = 108;
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert_eq!(
+        screen[1],
+        format!("│ 6 streams   {}   6 unknown │", "░".repeat(80))
+    );
+    assert_eq!(meter(&buffer), [run("░", Color::Reset, true, 80)]);
+    let rest = 106 - " —".chars().count() - " history off ".chars().count();
+    assert_eq!(screen[2], format!("│ —{} history off │", " ".repeat(rest)));
+}
+
+#[test]
+fn the_summary_sums_the_bitrates_measured_now_and_charts_that_total_over_the_observations() {
+    let mut tui = Tui::new(&[("a", "rtsp://cam-a/live"), ("b", "rtsp://cam-b/live")]);
+    tui.width = 108;
+    for b in [Some(1000.0), None, Some(3000.0)] {
+        tui.observe("a", measured(1000.0, 0.0), noon());
+        let b = b.map_or(Observation::Unreachable(Unreachable::Timeout), |kbps| {
+            measured(kbps, 0.0)
+        });
+        tui.observe("b", b, noon());
+    }
+    // Totals of 2000, 1000 and 4000 kbps, scaled to the largest, under the
+    // meter's first cell.
+    let buffer = tui.buffer(noon());
+    let total = &lines(&buffer)[2];
+    assert!(total.starts_with("│ 4.0 Mbps    ▅▃█ "), "{total}");
+    assert_eq!(style_at(&buffer, 2, "▅▃█").2, Modifier::DIM);
+    assert_eq!(lines(&buffer)[1].find('█'), total.find('▅'));
+
+    // A paused stream measures nothing now, and its past counts for nothing.
+    let _ = tui.type_keys("jp");
+    let total = tui.screen(noon())[2].clone();
+    assert!(total.starts_with("│ 1.0 Mbps    ███ "), "{total}");
+}
+
+#[test]
+fn the_summary_says_whether_history_records_and_how_alerts_fared() {
+    let mut tui = site();
+    tui.width = 108;
+    for (target, words, style) in [
+        (Target::Off, "history off", Color::Reset),
+        (Target::Memory, "history on", Color::Reset),
+        (Target::File(None), "history stopped", Color::Red),
+    ] {
+        tui.ui.status.history = Recording::of(&HistoryWriter::start(target, noon()));
+        let buffer = tui.buffer(noon());
+        let line = &lines(&buffer)[2];
+        assert!(line.ends_with(&format!("   {words} │")), "{line}");
+        assert!(!line.contains("alerts"), "{line}");
+        assert_eq!(style_at(&buffer, 2, words).0, style, "{words}");
+    }
+
+    tui.ui.status.history = Recording::On;
+    let mut slack = Delivery::new("https://hooks.slack.com".into());
+    slack.record(Ok(()));
+    slack.record(Ok(()));
+    tui.ui.status.webhooks = vec![slack.clone()];
+    assert!(tui.screen(noon())[2].ends_with("   history on   alerts 2 sent │"));
+
+    let local = failing("http://127.0.0.1:5669", &["connection refused"]);
+    tui.ui.status.webhooks = vec![slack, local];
+    let buffer = tui.buffer(noon());
+    let line = &lines(&buffer)[2];
+    assert!(
+        line.ends_with("   history on   alerts 2 sent · 1 failed │"),
+        "{line}"
+    );
+    assert_eq!(style_at(&buffer, 2, "alerts").2, Modifier::DIM);
+    assert_eq!(style_at(&buffer, 2, "· 1 failed").0, Color::Red);
+}
+
+#[test]
+fn with_no_color_the_meter_shows_each_problem_by_its_symbol() {
+    let mut tui = Tui::new(&[SITE.as_slice(), &[("attic", "rtsp://cam-a/live")]].concat());
+    tui.width = 108;
+    tui.theme = Theme::new(false);
+    measure_site(&mut tui);
+    tui.observe(
+        "parking-north",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        noon(),
+    );
+    let _ = tui.type_keys("jjp");
+    let runs: Vec<(String, bool)> = meter(&tui.buffer(noon()))
+        .into_iter()
+        .map(|(cell, fg, dim, _)| {
+            assert_eq!(fg, Color::Reset);
+            (cell, dim)
+        })
+        .collect();
+    let expected = [
+        ("█", true),
+        ("▲", false),
+        ("◌", false),
+        ("✖", false),
+        ("▒", true),
+        ("░", true),
+    ];
+    assert_eq!(runs, expected.map(|(cell, dim)| (cell.to_owned(), dim)));
+}
+
+/// Which panels the screen holds: the Summary panel rather than the header,
+/// and the Selected stream panel.
+fn panels(screen: &[String]) -> (bool, bool) {
+    (
+        screen[0].starts_with("╭─ maek "),
+        selected_panel(screen).is_some(),
+    )
+}
+
+#[test]
+fn the_room_beyond_the_stream_rows_goes_to_the_selected_stream_panel_then_the_summary() {
+    // The Views panel needs its borders, its column titles and a row per
+    // stream, or 10; the header and the help line take a line each. The
+    // Selected stream panel needs 4 more, and the Summary panel 3 more than
+    // the header it replaces.
+    for (streams, rows, at_24_30_36_50) in [(6, 6, [6; 4]), (100, 10, [12, 18, 24, 38])] {
+        let mut tui = cameras(streams);
+        tui.width = 108;
+        let views = 1 + 3 + rows + 1;
+        for height in 5..=50 {
+            tui.height = height;
+            let expected = (height >= views + 7, height >= views + 4);
+            let screen = tui.screen(noon());
+            assert_eq!(panels(&screen), expected, "{streams} streams at {height}");
+            if height >= views {
+                let shown = table(&tui.view(noon()), "NAME").1.len();
+                assert!(shown >= usize::from(rows), "{streams} streams at {height}");
+            }
+        }
+        for (height, shown) in [24, 30, 36, 50].into_iter().zip(at_24_30_36_50) {
+            tui.height = height;
+            let screen = tui.screen(noon());
+            assert_eq!(
+                panels(&screen),
+                (true, true),
+                "{streams} streams at {height}"
+            );
+            assert_eq!(table(&tui.view(noon()), "NAME").1.len(), shown);
+        }
+    }
+}
+
+#[test]
+fn no_notice_view_or_change_of_health_makes_a_panel_come_or_go() {
+    for streams in [6, 100] {
+        let mut tui = cameras(streams);
+        for i in 0..40 {
+            let loss = if i % 2 == 0 { 0.1 } else { 13.0 };
+            tui.observe("cam-000", measured(4000.0, loss), noon());
+        }
+        for height in 8..=40 {
+            tui.height = height;
+            let _ = tui.type_keys("1");
+            let quiet = panels(&tui.screen(noon()));
+            tui.ui.status.capture = Some("capture stopped: the interface went down".into());
+            tui.ui.status.history = Recording::Stopped("history stopped: disk full".into());
+            assert_eq!(panels(&tui.screen(noon())), quiet, "{streams} at {height}");
+            tui.observe(
+                "cam-001",
+                Observation::Unreachable(Unreachable::Timeout),
+                noon(),
+            );
+            assert_eq!(panels(&tui.screen(noon())), quiet, "{streams} at {height}");
+            for view in ["2", "3", "4"] {
+                let _ = tui.type_keys(view);
+                let summary = tui.screen(noon())[0].starts_with("╭─ maek ");
+                assert_eq!(summary, quiet.0, "view {view}, {streams} at {height}");
+            }
+            tui.ui.status = Status::default();
+            tui.observe("cam-001", measured(4000.0, 0.1), noon());
+        }
+    }
+}
+
+#[test]
+fn every_view_draws_at_any_size() {
+    let mut tui = site();
+    tui.ui.status.history = Recording::Stopped("history stopped: disk full".into());
+    for view in ['1', '2', '3', '4'] {
+        let _ = tui.press([KeyCode::Char(view)]);
+        for (width, height) in [(1, 1), (2, 2), (4, 3), (10, 4), (30, 6), (60, 9), (200, 3)] {
+            tui.width = width;
+            tui.height = height;
+            let screen = tui.screen(noon());
+            assert_eq!(screen.len(), usize::from(height));
+        }
+    }
+}
+
+/// Too few rows for the Summary panel, so the header stands in for it.
+const NO_SUMMARY: u16 = 12;
+
+#[test]
 fn header_counts_streams_by_health_in_words_with_the_total_bitrate_and_the_time() {
     let mut tui = site();
     tui.width = 108;
+    tui.height = NO_SUMMARY;
     let buffer = tui.buffer(noon());
     let header = &lines(&buffer)[0];
     let left = " maek   6 streams   4 healthy · 1 degraded · 1 down";
@@ -421,6 +754,7 @@ fn header_counts_streams_by_health_in_words_with_the_total_bitrate_and_the_time(
 fn header_sums_only_what_is_measured_now_and_says_when_times_are_utc() {
     let mut tui = Tui::cameras();
     tui.width = 80;
+    tui.height = NO_SUMMARY;
     let header = tui.screen(noon())[0].trim_end().to_owned();
     assert!(
         header.starts_with(" maek   3 streams   3 unknown "),
@@ -450,6 +784,7 @@ fn header_sums_only_what_is_measured_now_and_says_when_times_are_utc() {
 #[test]
 fn a_narrow_header_drops_the_total_bitrate_then_the_time() {
     let mut tui = site();
+    tui.height = NO_SUMMARY;
     for (width, total, time) in [
         (76, true, true),
         (75, false, true),
@@ -1311,8 +1646,8 @@ fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
     );
 
     let _ = tui.press([KeyCode::Enter]);
-    let screen = tui.screen(noon());
-    assert!(screen[0].contains("4 streams"), "{}", screen[0]);
+    let counts = tui.counts(noon());
+    assert!(counts.contains("4 streams"), "{counts}");
     assert!(bottom(&tui).starts_with(" q quit"));
     let screen = tui.view(noon());
     assert_eq!(
@@ -1341,7 +1676,7 @@ fn esc_or_enter_on_an_empty_line_closes_the_add_line_without_adding() {
     let mut tui = Tui::cameras();
     let _ = tui.type_keys("artp://239.1.1.9:5004");
     assert!(tui.press([KeyCode::Esc]).is_continue());
-    assert!(tui.screen(noon())[0].contains("3 streams"));
+    assert!(tui.counts(noon()).contains("3 streams"));
     assert!(bottom(&tui).starts_with(" q quit"));
     assert_eq!(tui.tick(noon()).len(), 3);
 
@@ -1350,7 +1685,7 @@ fn esc_or_enter_on_an_empty_line_closes_the_add_line_without_adding() {
     let _ = tui.type_keys("  ");
     let _ = tui.press([KeyCode::Enter]);
     assert!(bottom(&tui).starts_with(" q quit"));
-    assert!(tui.screen(noon())[0].contains("3 streams"));
+    assert!(tui.counts(noon()).contains("3 streams"));
 }
 
 #[test]
@@ -1488,7 +1823,8 @@ fn the_add_line_says_why_a_stream_cannot_be_added() {
         assert_eq!(last.trim_end(), format!(" add stream: {shown}   {error}"));
         let x = last[..last.find(error).unwrap()].chars().count() as u16;
         assert_eq!(buffer[(x, 23)].fg, Color::Red, "{error}");
-        assert!(screen[0].contains("3 streams"), "{input}: {}", screen[0]);
+        let counts = tui.counts(noon());
+        assert!(counts.contains("3 streams"), "{input}: {counts}");
         assert_eq!(tui.tick(noon()).len(), 3, "{input}");
 
         let _ = tui.press([KeyCode::Backspace]);
@@ -1556,13 +1892,13 @@ fn d_asks_before_removing_the_selected_stream() {
     for answer in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Char('q')] {
         assert!(tui.press([answer]).is_continue(), "{answer:?}");
         assert!(bottom(&tui).starts_with(" q quit"), "{answer:?}");
-        assert!(tui.screen(noon())[0].contains("3 streams"), "{answer:?}");
+        assert!(tui.counts(noon()).contains("3 streams"), "{answer:?}");
         let _ = tui.type_keys("d");
     }
 
     let _ = tui.type_keys("y");
-    let screen = tui.screen(noon());
-    assert!(screen[0].contains("2 streams"), "{}", screen[0]);
+    let counts = tui.counts(noon());
+    assert!(counts.contains("2 streams"), "{counts}");
     assert_eq!(column(&tui.view(noon()), "NAME", 6), ["lobby", "garage"]);
     let selected = tui.selected(noon());
     assert!(
@@ -1592,11 +1928,11 @@ fn removing_the_last_listed_stream_selects_the_one_above() {
     );
 
     let _ = tui.type_keys("dydy");
-    assert!(tui.screen(noon())[0].contains("0 streams"));
+    assert!(tui.counts(noon()).contains("0 streams"));
     assert!(tui.type_keys("dpjk").is_continue());
     assert!(bottom(&tui).starts_with(" q quit"));
     let _ = tui.type_keys("2");
-    assert!(tui.screen(noon())[0].contains("0 streams"));
+    assert!(tui.counts(noon()).contains("0 streams"));
 }
 
 #[test]
@@ -1606,10 +1942,10 @@ fn p_pauses_the_selected_stream_until_p_resumes_it() {
     let _ = tui.type_keys("jp");
 
     let later = noon() + Duration::from_secs(75);
-    let top = &tui.screen(later)[0];
+    let counts = tui.counts(later);
     assert!(
-        top.contains("2 healthy") && top.contains("1 paused"),
-        "{top}"
+        counts.contains("2 healthy") && counts.contains("1 paused"),
+        "{counts}"
     );
     let buffer = tui.view_buffer(later);
     let screen = lines(&buffer);
@@ -1723,9 +2059,9 @@ fn add_remove_and_pause_belong_to_the_streams_view() {
     for view in ['2', '3', '4'] {
         let mut tui = Tui::cameras();
         let _ = tui.type_keys(&format!("{view}adp"));
-        let screen = tui.screen(noon());
-        assert!(screen[0].contains("3 streams"), "{}", screen[0]);
-        assert!(!screen[0].contains("paused"), "{}", screen[0]);
+        let counts = tui.counts(noon());
+        assert!(counts.contains("3 streams"), "{counts}");
+        assert!(!counts.contains("paused"), "{counts}");
         assert!(bottom(&tui).starts_with(" q quit"), "view {view}");
     }
 }
@@ -1761,7 +2097,7 @@ fn the_selection_stays_on_its_stream_while_the_api_changes_streams() {
         "{selected:?}"
     );
     let _ = tui.type_keys("y");
-    assert!(tui.screen(noon())[0].contains("2 streams"));
+    assert!(tui.counts(noon()).contains("2 streams"));
 }
 
 #[test]
@@ -1968,8 +2304,8 @@ fn notices_say_why_history_and_a_capture_stopped_and_which_webhook_fails_in_ever
     let mut tui = Tui::cameras();
     let stopped = "history stopped: cannot open /proc/x/history.sqlite3: No such file or directory (os error 2)";
     let capture = "capture stopped: cannot capture on eth0: The interface went down";
-    tui.ui.trouble = Trouble {
-        history: Some(stopped.into()),
+    tui.ui.status = Status {
+        history: Recording::Stopped(stopped.into()),
         capture: Some(capture.into()),
         buffer: None,
         webhooks: vec![
@@ -2006,7 +2342,7 @@ fn a_receive_buffer_smaller_than_maek_asks_for_shows_in_red_in_every_view() {
         asked: 4 * 1024 * 1024,
         granted: 212_992,
     });
-    tui.ui.trouble.buffer = warning.clone();
+    tui.ui.status.buffer = warning.clone();
     for view in ['1', '2', '3', '4'] {
         let _ = tui.press([KeyCode::Char(view)]);
         let buffer = tui.buffer(noon());
@@ -2023,19 +2359,19 @@ fn a_receive_buffer_smaller_than_maek_asks_for_shows_in_red_in_every_view() {
 fn an_alert_notice_clears_once_an_alert_to_that_webhook_is_delivered() {
     let mut tui = Tui::cameras();
     let mut webhook = failing("http://127.0.0.1:5669", &["connection refused"]);
-    tui.ui.trouble.webhooks = vec![webhook.clone()];
+    tui.ui.status.webhooks = vec![webhook.clone()];
     assert_eq!(
         tui.screen(noon())[22].trim_end(),
         " alert to http://127.0.0.1:5669 failed: connection refused (1 failed)"
     );
 
     webhook.record(Ok(()));
-    tui.ui.trouble.webhooks = vec![webhook.clone()];
+    tui.ui.status.webhooks = vec![webhook.clone()];
     let screen = tui.screen(noon()).concat();
     assert!(!screen.contains("alert to"), "{screen}");
 
     webhook.record(Err("no answer within 5 s".into()));
-    tui.ui.trouble.webhooks = vec![webhook];
+    tui.ui.status.webhooks = vec![webhook];
     assert_eq!(
         tui.screen(noon())[22].trim_end(),
         " alert to http://127.0.0.1:5669 failed: no answer within 5 s (2 failed)"
@@ -2495,7 +2831,7 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
     let mut tui = Tui::with(
         (0..100).map(|i| StreamSpec::new(format!("cam-{i:03}"), format!("rtsp://cam-{i}/live"))),
     );
-    assert!(tui.screen(noon())[0].contains(" 100 streams   100 unknown "));
+    assert!(tui.counts(noon()).contains(" 100 unknown "));
     let _ = tui.type_keys(&"j".repeat(60));
     let view = tui.view(noon());
     let names: Vec<String> = rows(&view, "NAME")
@@ -2547,7 +2883,7 @@ fn with_no_color_every_view_uses_only_bold_and_dim() {
     let mut tui = site();
     tui.theme = Theme::new(false);
     tui.record_history(before(60));
-    tui.ui.trouble.history = Some("history stopped: disk full".into());
+    tui.ui.status.history = Recording::Stopped("history stopped: disk full".into());
     let _ = tui.type_keys("jjjjp");
     let _ = tui.type_keys("j");
     for view in ['1', '2', '3', '4'] {

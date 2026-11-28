@@ -4,6 +4,8 @@
 use maek_core::health::Health;
 use ratatui::style::{Color, Modifier, Style};
 
+use super::chrome::symbol;
+
 /// The 16 named terminal colours, so the terminal's own palette applies, or
 /// with `NO_COLOR` only bold and dim.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +40,21 @@ impl Theme {
             Health::Unmeasured => self.fg(Color::Magenta),
             Health::Down => self.fg(Color::Red),
         }
+    }
+
+    /// A cell of the health meter for a stream in `health`: a block in the
+    /// health's style. Without colour a problem's cell shows its symbol, so
+    /// the meter reads without colour too. Paused and unknown cells are
+    /// shaded lighter in both, since their style can match healthy's.
+    pub fn meter(self, health: Health) -> (&'static str, Style) {
+        let cell = match health {
+            Health::Healthy => "█",
+            Health::Paused => "▒",
+            Health::Unknown => "░",
+            _ if self.color => "█",
+            problem => symbol(problem),
+        };
+        (cell, self.health(health))
     }
 
     /// The selected row's name, over the style of its row.

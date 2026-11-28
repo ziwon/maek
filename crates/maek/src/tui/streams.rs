@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
+use super::chrome::{self, BARS, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED, bar};
 use super::cycle;
 use super::panels::Note;
 use super::table::{self, Column};
@@ -147,7 +147,7 @@ fn row(
     let style = theme.health(stream.health);
     [
         stream.spec.name.clone(),
-        chrome::label(stream.health).to_owned(),
+        chrome::label(stream.health),
         chrome::health_duration(stream.since, now),
         measured(&BITRATE),
         measured(&LOSS),
@@ -179,8 +179,6 @@ fn loss_bar(loss: Option<f64>, down_pct: f64) -> String {
     "█".repeat(filled) + &"░".repeat(LOSS_BAR - filled)
 }
 
-const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
 /// The stream's last `width` observations, oldest first.
 fn recent(stream: &StreamState, width: usize) -> impl Iterator<Item = &Observation> + Clone {
     let history = stream.history();
@@ -188,7 +186,7 @@ fn recent(stream: &StreamState, width: usize) -> impl Iterator<Item = &Observati
 }
 
 /// The top of a chart of `metric` over the stream's history, as Detail
-/// draws it, so that the strip and Detail agree.
+/// draws it, so that the Selected stream panel and Detail agree.
 fn top(stream: &StreamState, metric: &Metric, limits: &Thresholds) -> f64 {
     let history = stream.history().iter();
     metric.top(limits, history.filter_map(|o| metric.of(o)))
@@ -199,10 +197,7 @@ fn top(stream: &StreamState, metric: &Metric, limits: &Thresholds) -> f64 {
 fn bars(stream: &StreamState, metric: &Metric, width: usize, limits: &Thresholds) -> String {
     let top = top(stream, metric, limits);
     recent(stream, width)
-        .map(|observation| match metric.of(observation) {
-            Some(value) => BARS[((value / top * BARS.len() as f64) as usize).min(BARS.len() - 1)],
-            None => ' ',
-        })
+        .map(|observation| metric.of(observation).map_or(' ', |value| bar(value, top)))
         .collect()
 }
 

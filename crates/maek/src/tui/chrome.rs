@@ -1,5 +1,5 @@
-//! What every view shares: the header, rule, tab and help lines, and how
-//! health, times and measurements are written.
+//! What every view shares: the header, tab and help lines, the notices, and
+//! how health, times and measurements are written.
 
 use std::time::SystemTime;
 
@@ -14,31 +14,50 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::Theme;
 use super::{VIEWS, View};
+use crate::history::HistoryWriter;
 use crate::notify::Delivery;
 
-const HEALTH_ORDER: [Health; 6] = [
+/// The order healths are counted in, wherever streams are counted by health.
+pub const HEALTH_ORDER: [Health; 6] = [
     Health::Healthy,
     Health::Degraded,
     Health::Unmeasured,
     Health::Down,
-    Health::Unknown,
     Health::Paused,
+    Health::Unknown,
 ];
 
-pub fn label(health: Health) -> &'static str {
+/// The mark of each health, which shows wherever it does, so that nothing
+/// depends on colour alone.
+pub fn symbol(health: Health) -> &'static str {
     match health {
-        Health::Unknown => "? unknown",
-        Health::Healthy => "● healthy",
-        Health::Degraded => "▲ degraded",
-        Health::Unmeasured => "◌ unmeasured",
-        Health::Down => "✖ down",
-        Health::Paused => "⏸ paused",
+        Health::Unknown => "?",
+        Health::Healthy => "●",
+        Health::Degraded => "▲",
+        Health::Unmeasured => "◌",
+        Health::Down => "✖",
+        Health::Paused => "⏸",
     }
 }
 
-/// The first line of every view: how many streams are in each health, and at
-/// the right the sum of their current bitrates and the time. When the counts
-/// need the room, the sum goes first, then the time.
+pub fn label(health: Health) -> String {
+    format!("{} {}", symbol(health), crate::health_name(health))
+}
+
+/// How many streams are in each health that has any, in [`HEALTH_ORDER`].
+pub fn counts(streams: &[StreamState]) -> Vec<(Health, usize)> {
+    let count = |health| streams.iter().filter(|s| s.health == health).count();
+    HEALTH_ORDER
+        .into_iter()
+        .map(|health| (health, count(health)))
+        .filter(|&(_, count)| count > 0)
+        .collect()
+}
+
+/// Stands in for the Summary panel when the terminal has no room for it:
+/// how many streams are in each health, and at the right the sum of their
+/// current bitrates and the time. When the counts need the room, the sum
+/// goes first, then the time.
 pub fn header(
     monitor: &Monitor,
     now: SystemTime,
@@ -51,21 +70,16 @@ pub fn header(
         Span::styled(" maek", theme.strong()),
         Span::raw(format!("   {} streams", streams.len())),
     ];
-    let counts = HEALTH_ORDER.into_iter().filter_map(|health| {
-        let count = streams.iter().filter(|s| s.health == health).count();
-        (count > 0).then_some((count, health))
-    });
-    for (index, (count, health)) in counts.enumerate() {
+    for (index, (health, count)) in counts(streams).into_iter().enumerate() {
         left.push(match index {
             0 => Span::raw("   "),
             _ => Span::styled(" · ", theme.dim()),
         });
-        let count = format!("{count} {}", crate::health_name(health));
-        left.push(Span::styled(count, theme.health(health)));
+        left.push(count_span(health, count, theme));
     }
     let mut right: Vec<String> = total_bitrate(streams)
         .into_iter()
-        .chain([clock(now, zone, local_date(now, zone)) + zone_label(zone)])
+        .chain([time(now, zone)])
         .collect();
     let mut line = Line::from(left);
     while !right.is_empty() {
@@ -81,8 +95,27 @@ pub fn header(
     line
 }
 
+/// The heights of a one-line chart's cells, lowest first.
+pub const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// The cell that draws `value` in a one-line chart scaled from zero to `top`.
+pub fn bar(value: f64, top: f64) -> char {
+    BARS[((value / top * BARS.len() as f64) as usize).min(BARS.len() - 1)]
+}
+
+/// `4 healthy`, in the style of its health.
+pub fn count_span(health: Health, count: usize, theme: Theme) -> Span<'static> {
+    let text = format!("{count} {}", crate::health_name(health));
+    Span::styled(text, theme.health(health))
+}
+
+/// The local time `now`, which in a replay is capture time.
+pub fn time(now: SystemTime, zone: &TimeZone) -> String {
+    clock(now, zone, local_date(now, zone)) + zone_label(zone)
+}
+
 /// The sum of the bitrates the streams measure now, if any does.
-fn total_bitrate(streams: &[StreamState]) -> Option<String> {
+pub fn total_bitrate(streams: &[StreamState]) -> Option<String> {
     let current = streams.iter().filter_map(|stream| BITRATE.latest(stream));
     let kbps = current.reduce(|sum, kbps| sum + kbps)?;
     Some(if kbps < 1000.0 {
@@ -159,33 +192,58 @@ pub fn help(view: View, theme: Theme, width: u16) -> Line<'static> {
     line
 }
 
-/// What has gone wrong out of sight: why history or a capture stopped, why
-/// bursts may overflow maek's UDP sockets, and how alerts to each webhook
-/// fared.
+/// How the work done out of sight goes: whether history records, why a
+/// capture stopped, why bursts may overflow maek's UDP sockets, and how
+/// alerts to each webhook fared.
 #[derive(Debug, Default)]
-pub struct Trouble {
-    pub history: Option<String>,
+pub struct Status {
+    pub history: Recording,
     pub capture: Option<String>,
     pub buffer: Option<String>,
+    /// One per webhook, none when alerts are not configured.
     pub webhooks: Vec<Delivery>,
+}
+
+/// Whether history records the health changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Recording {
+    /// Turned off with `--no-history` or `history = false`.
+    #[default]
+    Off,
+    On,
+    /// On, but recording nothing, for this reason.
+    Stopped(String),
+}
+
+impl Recording {
+    pub fn of(history: &HistoryWriter) -> Self {
+        match (history.enabled(), history.error()) {
+            (false, _) => Self::Off,
+            (true, None) => Self::On,
+            (true, Some(error)) => Self::Stopped(error.to_owned()),
+        }
+    }
 }
 
 /// One line per trouble: history that stopped, a capture that stopped, a
 /// receive buffer smaller than maek asks for, then each webhook whose newest
 /// alert failed. None when all is well.
-pub fn notices(trouble: &Trouble, theme: Theme) -> Vec<Line<'static>> {
-    let alerts = trouble.webhooks.iter().filter_map(|delivery| {
+pub fn notices(status: &Status, theme: Theme) -> Vec<Line<'static>> {
+    let history = match &status.history {
+        Recording::Stopped(error) => Some(error),
+        Recording::Off | Recording::On => None,
+    };
+    let alerts = status.webhooks.iter().filter_map(|delivery| {
         let reason = delivery.last_error.as_ref()?;
         Some(format!(
             "alert to {} failed: {reason} ({} failed)",
             delivery.origin, delivery.failed
         ))
     });
-    trouble
-        .history
-        .iter()
-        .chain(&trouble.capture)
-        .chain(&trouble.buffer)
+    history
+        .into_iter()
+        .chain(&status.capture)
+        .chain(&status.buffer)
         .cloned()
         .chain(alerts)
         .map(|text| Line::styled(format!(" {text}"), theme.error()))

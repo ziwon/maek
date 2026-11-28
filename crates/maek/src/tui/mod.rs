@@ -8,6 +8,7 @@ mod history;
 mod panels;
 mod prompt;
 mod streams;
+mod summary;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -31,10 +32,10 @@ use crate::api::Requests;
 use crate::history::HistoryWriter;
 use crate::notify::{Alerts, Delivery};
 use crate::source::{self, Source};
-use chrome::Trouble;
 pub use chrome::health_duration;
+use chrome::{Recording, Status};
 use history::Past;
-use panels::Note;
+use panels::{Note, Top};
 use prompt::Prompt;
 use streams::SortKey;
 use theme::Theme;
@@ -101,8 +102,8 @@ fn event_loop(
         }
         history.feed(monitor, now);
         alerts.update(monitor, now);
-        ui.trouble = Trouble {
-            history: history.error().map(str::to_owned),
+        ui.status = Status {
+            history: Recording::of(history),
             capture: source.failure().map(str::to_owned),
             buffer: source.receive_buffer().and_then(crate::buffer_warning),
             webhooks: alerts.deliveries().to_vec(),
@@ -197,7 +198,7 @@ struct Ui {
     events_scroll: usize,
     prompt: Option<Prompt>,
     past: Past,
-    trouble: Trouble,
+    status: Status,
 }
 
 impl Ui {
@@ -360,8 +361,8 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, by: usize) -> T {
     all[(at + by) % all.len()]
 }
 
-/// Every view draws in the Views panel, under the header and over the
-/// notices and the help line.
+/// Every view draws in the Views panel, under the Summary panel or the
+/// header that stands in for it, and over the notices and the help line.
 fn draw(
     frame: &mut Frame,
     monitor: &Monitor,
@@ -371,7 +372,7 @@ fn draw(
     theme: Theme,
 ) {
     let width = frame.area().width;
-    let notices = chrome::notices(&ui.trouble, theme);
+    let notices = chrome::notices(&ui.status, theme);
     let selected = monitor.streams().get(ui.selected);
     let streams_view = ui.view == View::Streams && selected.is_some();
     let areas = panels::areas(
@@ -380,8 +381,17 @@ fn draw(
         notices.len() as u16,
         streams_view,
     );
-    let header = chrome::header(monitor, now, zone, theme, width);
-    frame.render_widget(header, areas.header);
+    match areas.top {
+        Top::Summary(area) => {
+            let (title, note) = summary::title(now, zone, theme);
+            let inside = panels::panel(frame, area, title, note, theme);
+            summary::render(frame, inside, monitor, &ui.status, theme);
+        }
+        Top::Header(area) => {
+            let header = chrome::header(monitor, now, zone, theme, width);
+            frame.render_widget(header, area);
+        }
+    }
     frame.render_widget(Text::from(notices), areas.notices);
 
     let note = views_note(ui, now, zone).map_or_else(Vec::new, |note| chrome::note(note, theme));

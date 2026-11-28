@@ -17,13 +17,23 @@ use super::theme::Theme;
 const KEEP: usize = 10;
 /// The Views panel's two borders and its line of column titles.
 const VIEWS: u16 = 3;
+/// The one-line header that stands in for the Summary panel.
 const HEADER: u16 = 1;
+/// The Summary panel's two borders and its two lines.
+const SUMMARY: u16 = 4;
 /// The Selected stream panel's two borders, its values and its charts.
 const SELECTED: u16 = 4;
 const HELP: u16 = 1;
 
+/// What the frame holds above the Views panel.
+pub enum Top {
+    Summary(Rect),
+    /// The one-line header, when the Summary panel has no room.
+    Header(Rect),
+}
+
 pub struct Areas {
-    pub header: Rect,
+    pub top: Top,
     /// The Views panel, border included.
     pub views: Rect,
     /// The Selected stream panel, border included, when it has room.
@@ -32,23 +42,29 @@ pub struct Areas {
     pub help: Rect,
 }
 
-/// The frame for `streams` streams. Room beyond the Views panel's rows goes
-/// to the Selected stream panel, which the Streams view shows when
-/// `selected` asks for it; any other view's panel takes its room. `notices`
-/// lines of trouble sit above the help line and take their room from the
-/// Views panel.
+/// The frame for `streams` streams. The Views panel keeps room for their
+/// rows. Room beyond that goes first to the Selected stream panel, which
+/// the Streams view shows when `selected` asks for it and any other view's
+/// panel takes, and then to the Summary panel in place of the header.
+/// `notices` lines of trouble sit above the help line and take their room
+/// from the Views panel.
 pub fn areas(area: Rect, streams: usize, notices: u16, selected: bool) -> Areas {
     let rows = streams.min(KEEP) as u16;
     let views_keep = HEADER + VIEWS + rows + HELP;
-    let selected = selected && area.height >= views_keep + SELECTED;
+    let selected_room = area.height >= views_keep + SELECTED;
+    let summary_room = area.height >= views_keep + SELECTED + SUMMARY - HEADER;
 
     let mut rest = area;
     let help = take_bottom(&mut rest, HELP);
     let notices = take_bottom(&mut rest, notices);
-    let selected = selected.then(|| take_bottom(&mut rest, SELECTED));
-    let header = take_top(&mut rest, HEADER);
+    let selected = (selected && selected_room).then(|| take_bottom(&mut rest, SELECTED));
+    let top = if summary_room {
+        Top::Summary(take_top(&mut rest, SUMMARY))
+    } else {
+        Top::Header(take_top(&mut rest, HEADER))
+    };
     Areas {
-        header,
+        top,
         views: rest,
         selected,
         notices,
