@@ -4,7 +4,7 @@
 media streams are healthy, degraded or down, based on packets it actually
 measured.
 
-Status: early. Not yet supported: `rtsps://` and alerts.
+Status: early. Not yet supported: `rtsps://`.
 
 | URL | What maek does |
 |---|---|
@@ -156,6 +156,58 @@ api_token = "a-long-random-string"
 Put both keys above the config's first `[table]`, as TOML requires of
 top-level keys.
 
+## Alerts
+
+maek can tell a webhook when a stream goes wrong, and again when it is
+healthy. Add `[alerts]` to the config with at least one webhook:
+
+```toml
+[alerts]                            # all optional; these are the defaults
+notify = ["unmeasured", "down"]     # any of degraded, unmeasured, down
+recovery = true                     # say when the stream is healthy again
+cooldown_secs = 300
+
+[[alerts.webhooks]]
+url = "https://hooks.slack.com/services/…"
+format = "slack"                    # or "json", the default
+```
+
+- A stream alerts when it enters a `notify` state, its first verdict at
+  startup included. A first `healthy` is silent.
+- After a problem alert, the same stream alerts again within
+  `cooldown_secs` only for a worse state (degraded, then unmeasured, then
+  down). A stream that recovers and fails again within the cooldown sends
+  that problem when the cooldown ends, if it is still failing, so a
+  flapping stream sends one problem and one recovery per cooldown.
+- A recovery alert follows only a problem alert, and is never delayed.
+- Pausing a stream sends nothing and ends its alerts: it sends no
+  recovery, and after a resume its next problem alerts as a new one.
+- `--demo` sends no alerts, since its streams are not real.
+
+A `json` webhook receives one object per alert. `kind` is `problem` or
+`recovery`, and `detail` is the measurement or reason, as in `--events`:
+
+```json
+{"stream":"rtsp://10.0.0.5/live","name":"lobby","kind":"problem","from":"healthy","to":"down","at":"2026-11-28T04:05:06Z","detail":"connection failed"}
+```
+
+A `slack` webhook receives `{"text": "🔴 lobby is down (connection failed)
+since 04:05:06 UTC"}`, and later `{"text": "🟢 lobby recovered after 3m"}`.
+
+maek POSTs each alert with a 5 s timeout, and tries twice more, 1 s and 2 s
+later. Only a 2xx answer counts, and it follows no redirect. With
+`--headless`, an alert that still fails prints one line on stderr, such as
+`alert to https://hooks.slack.com failed after 3 attempts: it answered 404`.
+The TUI does not show failures yet. When maek stops, it still sends the
+alerts it has queued. It starts no attempt more than 5 s after stopping, so
+a dead webhook holds it up for at most 10 s, and each alert it could not
+deliver prints on stderr.
+
+A webhook URL must be `https://`, or `http://` to a loopback address such
+as `127.0.0.1`. Slack and similar services keep the secret in the path, so
+maek never prints more of a webhook URL than its scheme, host and port.
+Alerts name streams by their URL without credentials.
+
 ## Config
 
 `maek` with no arguments reads `~/.config/maek/config.toml` (or
@@ -178,8 +230,8 @@ url = "rtsp://admin:secret@10.0.0.5/live"
 transport = "udp"           # rtsp:// only: "tcp" or "udp"
 ```
 
-The file holds camera passwords, so keep it readable only by you
-(`chmod 600`).
+The file holds camera passwords and webhook URLs, so keep it readable only
+by you (`chmod 600`).
 
 ## RTSP over TCP or UDP
 
@@ -255,10 +307,10 @@ Nothing found prints `# no streams found in <file or interface>` and exits 0.
 | Crate | Role | May depend on |
 |---|---|---|
 | `crates/maek-proto` | Sans-I/O parsing: RTSP, SDP, RTP, RTCP, URLs, auth | nothing in the workspace |
-| `crates/maek-core` | Stream model, health classification, collectors | `maek-proto` |
+| `crates/maek-core` | Stream model, health classification, alert rules, collectors | `maek-proto` |
 | `crates/maek-capture` | Finding RTSP sessions, RTP flows and multicast groups in captured frames, and reading frames through libpcap with its `pcap` feature | `maek-proto` |
 | `crates/maek-history` | Health changes kept in SQLite, and the time each stream spent in each state | `maek-core` |
-| `crates/maek` | The `maek` binary: CLI, TUI, headless output | `maek-core`, `maek-history`, and `maek-capture` with the `capture` feature |
+| `crates/maek` | The `maek` binary: CLI, TUI, headless output, webhook delivery | `maek-core`, `maek-history`, and `maek-capture` with the `capture` feature |
 
 Rules the split exists to enforce:
 
