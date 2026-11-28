@@ -15,6 +15,22 @@ and history.
 
 `maek --demo` simulates streams instead.
 
+## Watching health changes
+
+The TUI's `FOR` column shows how long each stream has held its current health,
+such as `12s`, `3m`, `2h05m`, or `4d03h`. It shows `—` until the first
+observation.
+
+`--headless` prints every observation. Add `--events` to print the first
+verdict for each stream and each subsequent change. Each line gives the UTC
+timestamp, stream name, old and new health, and the measurement or reason
+that triggered the change.
+
+```console
+$ maek --demo --headless --events
+2026-11-28T04:31:57Z lobby unknown -> healthy bitrate=1730kbps loss=0.22% jitter=4.9ms fps=15.3
+```
+
 ## Config
 
 `maek` with no arguments reads `~/.config/maek/config.toml` (or
@@ -52,6 +68,7 @@ Rules the split exists to enforce:
 - `maek-proto` never touches a socket or a clock; arrival times are passed in.
 - `maek-core` never touches a terminal, so it can run headless.
 - Health is decided in one place, `maek_core::health::classify`.
+- The monitor uses the observation times its caller supplies.
 - A collector reports what it measured or why it could not; it never invents numbers.
 - Streams are identified by their credential-free URL (`StreamId`), which is the only form that gets logged or stored.
 
