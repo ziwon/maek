@@ -1,0 +1,8 @@
+rtspEncryption: "strict"
+rtspServerKey: /tls/server.key
+rtspServerCert: /tls/server.crt
+hls: no
+webrtc: no
+srt: no
+paths:
+  all_others:

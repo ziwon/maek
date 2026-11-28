@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A fake RTSP camera, to drive maek's rtsp:// collector.
+"""A fake RTSP camera, to drive maek's rtsp:// and rtsps:// collector.
 
 Verification fixture only. It speaks enough RTSP/1.0 for DESCRIBE, SETUP,
 PLAY, OPTIONS, GET_PARAMETER and TEARDOWN, then streams synthetic RTP,
@@ -7,6 +7,12 @@ interleaved on the connection or, with --transport udp, to the UDP ports
 the client offered. The SDP lists an audio track before the video track, so
 a client that measures "the first video track" has to pick the second m=
 line.
+
+With --tls it speaks RTSP over TLS (rtsps://), with the certificate and key
+in --cert and --key. maekctl passes a self-signed one for 127.0.0.1 and
+localhost. Each connection logs a "tls" event with the protocol version and
+cipher, or a "tls-failed" event with OpenSSL's reason, such as the alert a
+client sent when it refused the certificate.
 
 Modes:
   open           no auth, streams after PLAY
@@ -28,8 +34,10 @@ import hashlib
 import json
 import re
 import secrets
+import select
 import socket
 import socketserver
+import ssl
 import struct
 import sys
 import threading
@@ -82,6 +90,10 @@ class Camera(socketserver.ThreadingTCPServer):
         self.options = options
         self.log_lock = threading.Lock()
         self.log_file = open(options.log, "a", buffering=1) if options.log else None
+        self.tls = None
+        if options.tls:
+            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.tls.load_cert_chain(options.cert, options.key)
 
     def log(self, entry: dict) -> None:
         entry = {"t": round(time.time(), 3), **entry}
@@ -96,7 +108,9 @@ class Handler(socketserver.BaseRequestHandler):
     def setup(self):
         self.conn: socket.socket = self.request
         self.conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.write_lock = threading.Lock()
+        # One SSL object must never read and write at once, so over TLS this
+        # also guards reads.
+        self.conn_lock = threading.Lock()
         self.stop = threading.Event()
         self.nonce = secrets.token_hex(8)
         self.channel = 0
@@ -107,6 +121,8 @@ class Handler(socketserver.BaseRequestHandler):
 
     def finish(self):
         self.stop.set()
+        if self.conn is not self.request:
+            self.conn.close()
         if self.udp:
             for sock in self.udp:
                 sock.close()
@@ -136,7 +152,7 @@ class Handler(socketserver.BaseRequestHandler):
 
     def send(self, data: bytes) -> bool:
         try:
-            with self.write_lock:
+            with self.conn_lock:
                 self.conn.sendall(data)
             return True
         except OSError:
@@ -145,7 +161,16 @@ class Handler(socketserver.BaseRequestHandler):
 
     def read_more(self) -> bool:
         try:
-            chunk = self.conn.recv(16384)
+            if self.conn is self.request:
+                chunk = self.conn.recv(16384)
+            else:
+                # The streaming thread writes while this one waits for a
+                # request, so wait outside the lock.
+                while not self.conn.pending() and not select.select([self.conn], [], [], 0.5)[0]:
+                    if self.stop.is_set():
+                        return False
+                with self.conn_lock:
+                    chunk = self.conn.recv(16384)
         except OSError:
             return False
         if not chunk:
@@ -197,6 +222,17 @@ class Handler(socketserver.BaseRequestHandler):
         mode = options.mode
         peer = self.client_address[1]
         self.server.log({"event": "connect", "peer": peer, "mode": mode})
+        if self.server.tls:
+            self.conn.settimeout(10)
+            try:
+                self.conn = self.server.tls.wrap_socket(self.conn, server_side=True)
+            except OSError as error:
+                reason = getattr(error, "reason", None) or str(error)
+                self.server.log({"event": "tls-failed", "peer": peer, "error": reason})
+                return
+            self.conn.settimeout(None)
+            self.server.log({"event": "tls", "peer": peer, "version": self.conn.version(),
+                             "cipher": self.conn.cipher()[0]})
         while not self.stop.is_set():
             request = self.next_request()
             if request is None:
@@ -320,6 +356,11 @@ def main() -> int:
                         help="tcp (default): RTP interleaved on the RTSP connection; udp: RTP and RTCP "
                              "to the client_port pair SETUP offers, from a server_port pair. "
                              "SETUP asking for the other one gets 461")
+    parser.add_argument("--tls", action="store_true",
+                        help="speak RTSP over TLS (rtsps://) with --cert and --key; maekctl passes a "
+                             "self-signed certificate for 127.0.0.1 and localhost")
+    parser.add_argument("--cert", help="with --tls: the certificate chain, PEM")
+    parser.add_argument("--key", help="with --tls: the certificate's private key, PEM")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 picks a free port")
     parser.add_argument("--port-file", help="write the bound port here once listening")
@@ -332,13 +373,16 @@ def main() -> int:
     options = parser.parse_args()
     if options.drop_every == 1:
         parser.error("--drop-every 1 would drop everything; use N >= 2")
+    if options.tls and not (options.cert and options.key):
+        parser.error("--tls needs --cert and --key")
 
     server = Camera((options.host, options.port), options)
     port = server.server_address[1]
     if options.port_file:
         with open(options.port_file, "w") as handle:
             handle.write(f"{port}\n")
-    print(f"READY fake_camera mode={options.mode} rtsp://{options.host}:{port}/live", flush=True)
+    scheme = "rtsps" if options.tls else "rtsp"
+    print(f"READY fake_camera mode={options.mode} {scheme}://{options.host}:{port}/live", flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

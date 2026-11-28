@@ -25,7 +25,9 @@ usage: maekctl <command> [args]
                                       capture builds `maek sense`, which links libpcap
   doctor                              read-only health check of toolchain, binary and run
   port                                print a 127.0.0.1 port that is free for both TCP and UDP
-  config NAME                         write stdin to scratch/NAME.toml (mode 600), print its path;
+  cert                                make this run's self-signed certificate for 127.0.0.1 and
+                                      localhost (once, with openssl), print its .crt and .key paths
+  config NAME                        write stdin to scratch/NAME.toml (mode 600), print its path;
                                       NAME=default writes the file maek reads with no arguments
   pcap NAME [--noise-only]            write scripts/make_pcap.py's capture to scratch/NAME.pcap,
                                       copy it to evidence, print its path
@@ -46,7 +48,8 @@ usage: maekctl <command> [args]
   tui status                          print "running" or "exited <status>"
   tui stop                            kill the tmux server this run started
   fixture rtp NAME -- ARGS...         start scripts/rtp_send.py ARGS in the background
-  fixture camera NAME -- ARGS...      start scripts/fake_camera.py ARGS on a free port; prints the port
+  fixture camera NAME -- ARGS...      start scripts/fake_camera.py ARGS on a free port; prints the port;
+                                      with --tls, serves this run's certificate (see cert)
   fixture webhook NAME -- ARGS...     start scripts/webhook_sink.py ARGS on a free port; prints the port
                                       and logs each POST to evidence/fixture-NAME.requests.jsonl
   fixture port NAME                   print a camera or webhook fixture's port
@@ -184,6 +187,27 @@ for _ in range(50):
         tcp.close(); continue
     udp.close(); tcp.close(); print(port); break
 EOF
+}
+
+# A self-signed certificate that is not a CA, so a client can trust it as is
+# through SSL_CERT_FILE. The key never leaves scratch.
+tls_cert() {
+  local dir="$SCR/tls"
+  [[ -s "$dir/server.crt" && -s "$dir/server.key" ]] && return 0
+  command -v openssl >/dev/null || die "the TLS fixtures need openssl"
+  mkdir -p "$dir"
+  (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+     -subj "/CN=maek-verify camera" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+     -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth" \
+     -keyout "$dir/server.key" -out "$dir/server.crt" 2>/dev/null) || die "openssl could not make a certificate"
+  cp "$dir/server.crt" "$EV/tls-server.crt"
+}
+
+cmd_cert() {
+  load_run
+  tls_cert
+  echo "$SCR/tls/server.crt"
+  echo "$SCR/tls/server.key"
 }
 
 cmd_config() {
@@ -402,6 +426,10 @@ cmd_fixture() {
         : >"$EV/fixture-$name.requests.jsonl"
         extra=(--port-file "$SCR/fixtures/$name.port" --log "$EV/fixture-$name.requests.jsonl")
       fi
+      if [[ "$sub" == "camera" && " $* " == *" --tls "* ]]; then
+        tls_cert
+        extra+=(--cert "$SCR/tls/server.crt" --key "$SCR/tls/server.key")
+      fi
       printf 'python3 -I %s' "$(basename "$script")" >"$EV/fixture-$name.cmd"
       printf ' %q' "$@" >>"$EV/fixture-$name.cmd"; printf '\n' >>"$EV/fixture-$name.cmd"
       nohup python3 -I "$script" "${extra[@]}" "$@" >"$log" 2>&1 </dev/null &
@@ -463,6 +491,7 @@ main() {
     build) cmd_build "$@" ;;
     doctor) cmd_doctor "$@" ;;
     port) cmd_port "$@" ;;
+    cert) cmd_cert "$@" ;;
     config) cmd_config "$@" ;;
     pcap) cmd_pcap "$@" ;;
     db) cmd_db "$@" ;;
