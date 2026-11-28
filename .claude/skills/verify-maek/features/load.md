@@ -36,10 +36,27 @@ Observed on 2026-11-28, each stream 350 packets/s of 1412 bytes (3.95 Mbps), 30 
 
 `udp_rcvbuf_errors` was 0 in every run, every stream reported, and every sender sent all 10500 packets. Memory stayed under 16 MB.
 
+- **Frame bursts.** Add `--sender-args "--fps 25 --iframe-every 25 --iframe-packets 300"`. Each sender then sends every frame's packets back-to-back, with a 300-packet first frame in each group of 25, at the same average rate.
+
+Observed on 2026-11-28 with frame bursts, 3 runs each, same streams and run length:
+
+| Socket buffer | First frame, packets | Streams | Windows | Windows with loss | Largest loss | Kernel buffer drops | maek CPU, cores |
+|---|---|---|---|---|---|---|---|
+| 8 MiB (this host) | 100 | 100 | 6900 | 0 | 0 % | 0 | 0.10 |
+| 8 MiB (this host) | 100 | 400 | 27600 | 0 | 0 % | 0 | 0.31 |
+| 8 MiB (this host) | 300 | 100 | 6900 | 0 | 0 % | 0 | 0.09 |
+| 8 MiB (this host) | 300 | 400 | 27600 | 0 | 0 % | 0 | 0.31 |
+| 416 KB (stock Linux) | 100 | 100 | 6900 | 0 | 0 % | 0 | 0.10 |
+| 416 KB (stock Linux) | 100 | 400 | 27600 | 0 | 0 % | 0 | 0.32 |
+| 416 KB (stock Linux) | 300 | 100 | 6900 | 69 | 33.14 % | 5280 | 0.09 |
+| 416 KB (stock Linux) | 300 | 400 | 27600 | 262 | 33.14 % | 19568 | 0.31 |
+
+The last two rows are false loss: the senders dropped nothing, the kernel counted the drops at maek's sockets, and maek reported them as stream loss and marked streams down. A 300-packet burst is about 690 KB of kernel memory, more than a 416 KB buffer holds, so it overflows before maek's task runs. The buffer is the limit, not how maek reads.
+
 ## Gotchas
 
 - This host's `net.core.rmem_max` is 128 MB, so maek's 4 MiB request is granted in full (`socket_rb_bytes` shows 8388608). A stock Linux caps it at 212992, which the kernel doubles to 425984. The last two rows are a build with `RECEIVE_BUFFER = 212_992` in `collect/udp.rs`, which gets exactly that buffer.
 - The limit was not reached, so these numbers say "enough for 400", not where it stops. CPU grew about 0.1 core per 100 streams.
-- Everything runs over loopback, and the senders pace packets evenly. Real cameras send each frame as a burst, and a real NIC adds interrupt load. Neither is measured here.
+- Everything runs over loopback, where a burst arrives as fast as the sender can loop. A real NIC delivers a 300-packet burst over a few milliseconds at 1 Gbps and adds interrupt load, so loopback is the harsher case for bursts. A NIC is not measured here.
 - 400 senders are 400 Python processes. Check `senders_sent_min` and the bitrate range before trusting a run: a starved sender shows up as low bitrate, not as loss.
 - The script never touches the user's config or history, but it does bind many local ports. Do not run two at once.

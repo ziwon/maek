@@ -75,6 +75,8 @@ def main() -> int:
     parser.add_argument("--secs", type=int, default=30, help="how long the senders run")
     parser.add_argument("--rate", type=int, default=350, help="packets per second per stream")
     parser.add_argument("--payload", type=int, default=1400)
+    parser.add_argument("--sender-args", default="",
+                        help="extra rtp_send.py arguments, such as '--fps 25 --iframe-every 25 --iframe-packets 100'")
     parser.add_argument("--workdir", help="scratch dir (default: a new temp dir)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -126,7 +128,7 @@ def main() -> int:
                 fixtures.append(subprocess.Popen(
                     [sys.executable, "-I", str(SCRIPTS / "rtp_send.py"), "--port", str(port),
                      "--rate", str(args.rate), "--payload", str(args.payload),
-                     "--duration", str(args.secs), "--ssrc", str(0x10000 + index)],
+                     "--duration", str(args.secs), "--ssrc", str(0x10000 + index), *args.sender_args.split()],
                     stdout=log, stderr=subprocess.STDOUT))
         started = time.monotonic()
 
@@ -182,7 +184,7 @@ def main() -> int:
         sent.append(int(match.group(1)) if match else 0)
 
     result = {
-        "kind": args.kind, "streams": args.streams, "secs": args.secs,
+        "kind": args.kind, "streams": args.streams, "secs": args.secs, "sender_args": args.sender_args,
         "pps_per_stream": args.rate, "expected_kbps": round(expected_kbps, 1),
         "streams_reporting": len(per_stream), "steady_windows": windows,
         "windows_with_loss": lossy, "max_loss_pct": max_loss, "not_healthy": not_healthy,
