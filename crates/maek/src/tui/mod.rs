@@ -394,7 +394,7 @@ fn draw(
         }
         View::Detail => {
             if let Some(stream) = monitor.streams().get(ui.selected) {
-                detail::render(frame, body, stream, now);
+                detail::render(frame, body, stream, now, theme);
             }
         }
         View::Events => {

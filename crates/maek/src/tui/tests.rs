@@ -1062,6 +1062,56 @@ fn detail_names_a_url_named_stream_once() {
     assert_eq!(title.matches("rtp://239.1.1.1:5004").count(), 1, "{title}");
 }
 
+#[test]
+fn detail_draws_a_healthy_stream_dim_and_a_problem_in_its_colour() {
+    let mut tui = site();
+    let _ = tui.type_keys("2");
+    for (keys, name, style) in [
+        ("", "lobby", (Color::Yellow, Modifier::empty())),
+        ("j", "parking-north", (Color::Reset, Modifier::DIM)),
+        ("jjjj", "studio-feed", (Color::Red, Modifier::empty())),
+    ] {
+        let _ = tui.type_keys(keys);
+        let buffer = tui.buffer(noon());
+        let screen = lines(&buffer);
+        assert!(
+            screen[4].starts_with(&format!(" {name}   ")),
+            "{}",
+            screen[4]
+        );
+        assert_eq!(
+            (buffer[(1, 4)].fg, buffer[(1, 4)].modifier),
+            (Color::Reset, Modifier::BOLD)
+        );
+        let status = styles(&buffer, 5, 0);
+        assert!(
+            status.iter().all(|&cell| cell == style),
+            "{name}: {status:?}"
+        );
+        let bars = screen
+            .iter()
+            .position(|line| line.starts_with(" bitrate "))
+            .unwrap()
+            + 1;
+        let plot = styles(&buffer, bars as u16, 0);
+        assert!(
+            !plot.is_empty() && plot.iter().all(|&cell| cell == style),
+            "{name}: {plot:?}"
+        );
+    }
+}
+
+#[test]
+fn detail_cuts_a_long_title_before_the_observation_count() {
+    let long = "warehouse-east-loading-dock-camera-07-north-gate";
+    let mut tui = Tui::new(&[(long, "rtsp://cam-7/live")]);
+    tui.width = 80;
+    tui.observe(long, measured(900.0, 0.0), noon());
+    let _ = tui.type_keys("2");
+    let title = tui.screen(noon())[4].trim_end().to_owned();
+    assert_eq!(title, format!(" {long}   rtsp:…  last 1 observations"));
+}
+
 /// The bottom line: the help line, or the prompt in its place.
 fn bottom(tui: &Tui) -> String {
     tui.screen(noon()).last().unwrap().trim_end().to_owned()
