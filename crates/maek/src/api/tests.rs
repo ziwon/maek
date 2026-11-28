@@ -400,6 +400,11 @@ fn adding_a_stream_starts_it_and_never_repeats_its_password() {
             422,
             "invalid stream URL rtsp:///live: URL has no host",
         ),
+        (
+            r#"{"url": "admin:secret@cam/live"}"#,
+            422,
+            "invalid stream URL ***@cam/live: URL must start with rtsp://, rtsps:// or rtp://",
+        ),
     ] {
         assert_eq!(
             front.call("POST", "/v1/streams", body, at(1)),

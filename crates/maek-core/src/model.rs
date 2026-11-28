@@ -149,4 +149,14 @@ mod tests {
         let id = StreamId::from_url("rtsp://cam.local/user@home");
         assert_eq!(id.as_str(), "rtsp://cam.local/user@home");
     }
+
+    #[test]
+    fn stream_id_drops_credentials_from_malformed_urls() {
+        for (url, id) in [
+            ("admin:secret@cam/live", "***@cam/live"),
+            ("rtsp://admin:pa/ss@cam/live", "rtsp://cam/live"),
+        ] {
+            assert_eq!(StreamId::from_url(url).as_str(), id, "{url}");
+        }
+    }
 }

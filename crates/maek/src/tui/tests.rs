@@ -942,6 +942,37 @@ fn the_add_line_hides_the_password_while_it_is_typed() {
 }
 
 #[test]
+fn the_add_line_hides_the_password_of_a_malformed_url() {
+    let mut tui = Tui::cameras();
+    tui.width = 140;
+    let _ = tui.type_keys("aadmin:secret@cam-9/live");
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: admin:••••••@cam-9/live{ADD_HINT}")
+    );
+    let _ = tui.press([KeyCode::Enter]);
+    assert_eq!(
+        bottom(&tui),
+        " add stream: admin:••••••@cam-9/live   invalid stream URL ***@cam-9/live: \
+         URL must start with rtsp://, rtsps:// or rtp://"
+    );
+
+    let _ = tui.press([KeyCode::Esc]);
+    let _ = tui.type_keys("artsp://admin:pa/ss@cam-9/live yard");
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: rtsp://admin:•••••@cam-9/live yard{ADD_HINT}")
+    );
+    let _ = tui.press([KeyCode::Enter]);
+    assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
+    for view in ['1', '2', '3'] {
+        let _ = tui.type_keys(&view.to_string());
+        let screen = tui.screen(noon()).concat();
+        assert!(!screen.contains("pa/ss"), "view {view}: {screen}");
+    }
+}
+
+#[test]
 fn the_add_line_shows_a_port_once_it_cannot_be_a_password() {
     let mut tui = Tui::cameras();
     let _ = tui.type_keys("artsp://cam-9:8554");

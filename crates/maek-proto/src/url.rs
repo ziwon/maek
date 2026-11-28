@@ -304,4 +304,57 @@ mod tests {
         assert_eq!(redact("rtp://239.1.1.1:5004"), "rtp://239.1.1.1:5004");
         assert_eq!(redact("not a url"), "not a url");
     }
+
+    #[test]
+    fn redact_keeps_well_formed_urls() {
+        for url in [
+            "rtsp://cam.local/user@home",
+            "rtsp://cam.local:8554/user@home?from=a@b#c@d",
+            "rtsp://[::1]:554/a",
+            "rtsp://[fe80::1]/a@b",
+            "rtp://239.1.1.1:5004",
+            "rtsp:///s",
+        ] {
+            assert_eq!(redact(url), url);
+        }
+        assert_eq!(redact("rtsp://@cam/s"), "rtsp://cam/s");
+        assert_eq!(redact("rtsp://admin:secret@/live"), "rtsp:///live");
+    }
+
+    #[test]
+    fn redact_drops_a_password_that_ends_the_authority_early() {
+        for (url, redacted) in [
+            ("rtsp://admin:pa/ss@cam/live", "rtsp://cam/live"),
+            ("rtsp://admin:pa?ss@cam:8554/live", "rtsp://cam:8554/live"),
+            ("rtsp://admin:pa#ss@[::1]/live", "rtsp://[::1]/live"),
+            ("rtsp://admin:p@s:s/w@rd@cam", "rtsp://cam"),
+            ("rtsp://admin:a://b@cam/live", "rtsp://cam/live"),
+        ] {
+            assert_eq!(redact(url), redacted, "{url}");
+        }
+    }
+
+    #[test]
+    fn redact_hides_user_info_in_text_without_a_scheme() {
+        for (text, redacted) in [
+            ("admin:secret@cam/live", "***@cam/live"),
+            ("rtsp:/admin:secret@cam/live", "***@cam/live"),
+            ("admin:secret@cam/a://b", "***@cam/a://b"),
+            ("admin:se://cret@cam/live", "***@cam/live"),
+        ] {
+            assert_eq!(redact(text), redacted, "{text}");
+        }
+        assert_eq!(redact("not a url"), "not a url");
+        assert_eq!(redact("cam/live"), "cam/live");
+    }
+
+    #[test]
+    fn password_with_an_unescaped_slash_reaches_the_camera() {
+        let url = StreamUrl::parse("rtsp://admin:pa/ss@cam/live").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("cam", 554));
+        assert_eq!(url.request_uri(), "rtsp://cam/live");
+        let credentials = url.credentials.unwrap();
+        assert_eq!(credentials.username, "admin");
+        assert_eq!(credentials.password, "pa/ss");
+    }
 }
