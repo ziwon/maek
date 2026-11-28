@@ -414,8 +414,7 @@ fn draw(
                 let as_of = chrome::clock(at, zone, chrome::local_date(now, zone));
                 frame.render_widget(chrome::note(format!("as of {as_of}"), theme), tabs);
             }
-            let selection = (ui.selected, ui.sort);
-            history::render(frame, body, monitor, selection, &ui.past, now, zone);
+            history::render(frame, body, monitor, ui, now, zone, theme);
         }
     }
     match &ui.prompt {

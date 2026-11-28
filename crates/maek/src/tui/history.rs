@@ -7,13 +7,15 @@ use std::time::{Duration, SystemTime};
 use jiff::tz::TimeZone;
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Cell, Row, Table, TableState};
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 
+use super::Ui;
 use super::chrome::{clock, local_date};
-use super::streams::{self, SortKey};
+use super::streams;
+use super::table::{self, Column};
+use super::theme::Theme;
 use crate::history::{self, HistoryWriter, Reading, StreamHistory};
 
 /// How often an open History view reads the history again.
@@ -81,110 +83,107 @@ impl Past {
     }
 }
 
-/// One row per monitored stream, in the Streams view's order and selection.
+/// One row per monitored stream, in the Streams view's order and selection,
+/// from the `ui`'s latest read. A narrow terminal drops the 30-day columns,
+/// then the 7-day ones.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     monitor: &Monitor,
-    (selected, sort): (usize, SortKey),
-    past: &Past,
+    ui: &Ui,
     now: SystemTime,
     zone: &TimeZone,
+    theme: Theme,
 ) {
-    let dim = Style::new().fg(Color::DarkGray);
-    let streams_read = match &past.shown {
+    let streams_read = match &ui.past.shown {
         Shown::Read { streams, .. } => streams,
         Shown::Unread => {
-            frame.render_widget(Line::styled(" reading the history…", dim), area);
+            let reading = Span::styled(" reading the history…", theme.dim());
+            frame.render_widget(Line::from(reading), area);
             return;
         }
         Shown::Off => {
             let off =
                 " history is off: start maek without --no-history or history = false to record it";
-            frame.render_widget(Line::styled(off, dim), area);
+            frame.render_widget(Line::from(Span::styled(off, theme.dim())), area);
             return;
         }
         Shown::Failed(error) => {
-            let error = Line::styled(format!(" {error}"), Style::new().fg(Color::Red));
-            frame.render_widget(error, area);
+            let error = Span::styled(format!(" {error}"), theme.error());
+            frame.render_widget(Line::from(error), area);
             return;
         }
     };
 
-    let last_header = if zone.is_unknown() {
+    let order = streams::order(monitor.streams(), ui.sort);
+    let today = local_date(now, zone);
+    let rows: Vec<Vec<Span>> = order
+        .iter()
+        .map(|&index| {
+            let stream = &monitor.streams()[index];
+            let read = streams_read
+                .iter()
+                .find(|read| read.stream == stream.spec.id);
+            row(stream, read, |at| clock(at, zone, today), theme)
+        })
+        .collect();
+
+    let last = if zone.is_unknown() {
         "LAST INCIDENT (UTC)"
     } else {
         "LAST INCIDENT"
     };
-    let columns: Vec<String> = history::window_columns().collect();
-    let header = Row::new(
-        iter::once(Cell::new("NAME"))
-            .chain(
-                columns
-                    .iter()
-                    .map(|label| right(label.clone(), Style::new())),
-            )
-            .chain(iter::once(Cell::new(last_header))),
-    )
-    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
-    let widths = iter::once(Constraint::Length(18))
-        .chain(
-            columns
-                .iter()
-                .map(|label| Constraint::Length(label.len() as u16)),
-        )
-        .chain(iter::once(Constraint::Min(13)));
-
-    let order = streams::order(monitor.streams(), sort);
-    let today = local_date(now, zone);
-    let rows = order.iter().map(|&index| {
-        let stream = &monitor.streams()[index];
-        let read = streams_read
-            .iter()
-            .find(|read| read.stream == stream.spec.id);
-        row(stream, read, |at| clock(at, zone, today))
+    let last_width = rows.iter().filter_map(|row| row.last()).map(Span::width);
+    let names = streams::names(monitor.streams());
+    let windows = history::window_columns().enumerate().map(|(index, title)| {
+        let column = Column::right(title.clone(), title.len() as u16);
+        match index / 2 {
+            0 => column,
+            window => column.drop((history::WINDOWS.len() - window) as u8),
+        }
     });
-    let table = Table::new(rows, widths)
-        .header(header)
-        .column_spacing(2)
-        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-    let selected_row = order.iter().position(|&index| index == selected);
-    frame.render_stateful_widget(
-        table,
-        area,
-        &mut TableState::default().with_selected(selected_row),
-    );
+    let columns: Vec<Column> = iter::once(Column::left("NAME", table::name_width("NAME", names)))
+        .chain(windows)
+        .chain(iter::once(Column::left(
+            last,
+            last_width.chain([last.len()]).max().unwrap_or(0) as u16,
+        )))
+        .collect();
+    let selected_row = order.iter().position(|&index| index == ui.selected);
+    table::render(frame, area, &columns, &rows, selected_row, theme);
 }
 
-/// The stream's row, with `—` where the history has nothing on it yet. Zeros
-/// are dim, so the eye finds the streams that had trouble.
+/// The stream's row, with `—` where the history has nothing on it yet. What
+/// is zero is dim, and so is the name of a stream that had no trouble, so
+/// the eye finds the streams that had some.
 fn row(
     stream: &StreamState,
     read: Option<&StreamHistory>,
     local: impl Fn(SystemTime) -> String,
-) -> Row<'static> {
-    let dim = Style::new().fg(Color::DarkGray);
-    let mut cells = vec![Cell::new(stream.spec.name.clone())];
-    let Some(read) = read else {
-        let unread = 2 * history::WINDOWS.len();
-        cells.extend(iter::repeat_n(right("—".into(), dim), unread));
-        cells.push(Cell::new("—").style(dim));
-        return Row::new(cells);
+    theme: Theme,
+) -> Vec<Span<'static>> {
+    let quiet = |text: String, zero: bool| {
+        let style = if zero { theme.dim() } else { Style::new() };
+        Span::styled(text, style)
     };
+    let Some(read) = read else {
+        let unread = iter::repeat_n("—".to_owned(), 2 * history::WINDOWS.len() + 1);
+        let cells = iter::once(stream.spec.name.clone()).chain(unread);
+        return cells.map(|text| quiet(text, true)).collect();
+    };
+    let mut cells = Vec::new();
     for summary in &read.windows {
         let down = history::downtime(summary);
-        let style = |quiet: bool| if quiet { dim } else { Style::new() };
-        cells.push(right(crate::short_duration(down), style(down.is_zero())));
-        let incidents = summary.incidents;
-        cells.push(right(incidents.to_string(), style(incidents == 0)));
+        cells.push(quiet(crate::short_duration(down), down.is_zero()));
+        cells.push(quiet(summary.incidents.to_string(), summary.incidents == 0));
     }
-    cells.push(match read.last_incident() {
-        Some(at) => Cell::new(local(at)),
-        None => Cell::new("—").style(dim),
-    });
-    Row::new(cells)
-}
-
-fn right(text: String, style: Style) -> Cell<'static> {
-    Cell::new(Line::styled(text, style).right_aligned())
+    let last = read.last_incident();
+    cells.push(quiet(last.map_or("—".into(), local), last.is_none()));
+    let calm = read
+        .windows
+        .iter()
+        .all(|summary| history::downtime(summary).is_zero() && summary.incidents == 0);
+    iter::once(quiet(stream.spec.name.clone(), calm))
+        .chain(cells)
+        .collect()
 }

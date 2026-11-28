@@ -203,17 +203,6 @@ impl Tui {
         let screen = self.screen(now).into_iter();
         screen.filter(|line| line.starts_with('▌')).collect()
     }
-
-    /// The rows drawn in reverse video.
-    fn reversed(&self, now: SystemTime) -> Vec<String> {
-        let buffer = self.buffer(now);
-        lines(&buffer)
-            .into_iter()
-            .enumerate()
-            .filter(|&(y, _)| buffer[(0, y as u16)].modifier.contains(Modifier::REVERSED))
-            .map(|(_, line)| line)
-            .collect()
-    }
 }
 
 fn lines(buffer: &Buffer) -> Vec<String> {
@@ -1665,22 +1654,33 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
             "garage 0s 0 0s 0 0s 0 —",
         ]
     );
-    let selected = tui.reversed(noon());
+    let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("lobby"),
         "{selected:?}"
     );
-    let color = |name: &str, text: &str| {
-        let y = screen.iter().position(|l| l.starts_with(name)).unwrap();
-        let x = screen[y][..screen[y].find(text).unwrap()].chars().count();
-        buffer[(x as u16, y as u16)].fg
+    let style = |name: &str, text: &str| {
+        let y = row_of(&screen, name);
+        let line = &screen[usize::from(y)];
+        let x = line[..line.find(text).unwrap()].chars().count();
+        let cell = &buffer[(x as u16, y)];
+        (cell.fg, cell.modifier)
     };
-    assert_eq!(color("lobby", "15s"), Color::Reset);
-    assert_eq!(color("garage", "0s"), Color::DarkGray);
+    assert_eq!(style("lobby", "lobby"), (Color::Reset, Modifier::BOLD));
+    assert_eq!(style("lobby", "15s"), (Color::Reset, Modifier::empty()));
+    assert_eq!(style("dock", "dock"), (Color::Reset, Modifier::empty()));
+    assert_eq!(style("dock", "40s"), (Color::Reset, Modifier::empty()));
+    assert_eq!(style("garage", "garage"), (Color::Reset, Modifier::DIM));
+    let garage = styles(&buffer, row_of(&screen, "garage"), 0);
+    assert!(
+        garage
+            .iter()
+            .all(|&cell| cell == (Color::Reset, Modifier::DIM))
+    );
 
     let _ = tui.type_keys("1sk4");
     assert_eq!(names(&tui.screen(noon())), ["dock", "garage", "lobby"]);
-    let selected = tui.reversed(noon());
+    let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
         "{selected:?}"
@@ -2175,4 +2175,82 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
             .0
             .starts_with(" cam-060  rtsp://cam-60/live ")
     );
+}
+
+#[test]
+fn a_narrow_history_view_drops_the_widest_window_first() {
+    let mut tui = Tui::cameras();
+    tui.record_history(before(60));
+    tui.observe("lobby", measured(4000.0, 3.0), before(30));
+    let _ = tui.type_keys("4");
+    tui.history_read(noon());
+    for (width, titles) in [
+        (
+            108,
+            "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT",
+        ),
+        (
+            96,
+            "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS LAST INCIDENT",
+        ),
+        (72, "NAME 24H DOWN 24H INCIDENTS LAST INCIDENT"),
+    ] {
+        tui.width = width;
+        let screen = tui.screen(noon());
+        let (header, rows) = table(&screen, "NAME");
+        assert_eq!(
+            header.split_whitespace().collect::<Vec<_>>().join(" "),
+            titles
+        );
+        assert!(rows[0].trim_end().ends_with("1  13:04:36"), "{}", rows[0]);
+    }
+}
+
+#[test]
+fn with_no_color_every_view_uses_only_bold_and_dim() {
+    let mut tui = site();
+    tui.theme = Theme::new(false);
+    tui.record_history(before(60));
+    tui.ui.trouble.history = Some("history stopped: disk full".into());
+    let _ = tui.type_keys("jjjjp");
+    let _ = tui.type_keys("j");
+    for view in ['1', '2', '3', '4'] {
+        let _ = tui.press([KeyCode::Char(view)]);
+        if view == '4' {
+            tui.history_read(noon());
+        }
+        let buffer = tui.buffer(noon());
+        for cell in buffer.content() {
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "view {view}"
+            );
+        }
+        let screen = lines(&buffer);
+        let notice = screen.iter().position(|l| l.contains("disk full")).unwrap();
+        assert_eq!(
+            buffer[(1, notice as u16)].modifier,
+            Modifier::BOLD,
+            "view {view}"
+        );
+    }
+    let _ = tui.type_keys("1");
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    for (name, modifier) in [
+        ("lobby", Modifier::empty()),
+        ("parking-north", Modifier::DIM),
+        ("server-room", Modifier::DIM),
+    ] {
+        let cells = styles(&buffer, row_of(&screen, name), 3);
+        assert!(
+            cells.iter().all(|&(_, m)| m == modifier),
+            "{name}: {cells:?}"
+        );
+    }
+    let y = row_of(&screen, "studio-feed");
+    assert_eq!(buffer[(0, y)].symbol(), "▌");
+    assert_eq!(buffer[(3, y)].modifier, Modifier::BOLD);
+    assert_eq!(styles(&buffer, y, 20)[0].1, Modifier::empty());
 }
