@@ -79,7 +79,7 @@ fn chart(frame: &mut Frame, area: Rect, metric: &Metric, stream: &StreamState) {
     let values: Vec<Option<f64>> = stream.history().iter().map(|o| metric.of(o)).collect();
     let measured = values.iter().flatten().copied();
     let (min, max) = (measured.clone().reduce(f64::min), measured.reduce(f64::max));
-    let latest = values.last().copied().flatten();
+    let latest = metric.latest(stream);
     frame.render_widget(
         Line::from(vec![
             Span::styled(
