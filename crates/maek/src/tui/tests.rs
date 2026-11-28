@@ -10,6 +10,7 @@ use ratatui::style::{Color, Modifier};
 
 use super::*;
 use crate::api::{self, Client};
+use crate::history::Target;
 
 /// 2026-11-28T04:05:06Z, which is 13:05:06 in [`SEOUL`].
 fn noon() -> SystemTime {
@@ -42,7 +43,8 @@ fn measured(bitrate_kbps: f64, loss_pct: f64) -> Observation {
 }
 
 /// A TUI on a monitor and a simulated source, driven by observations and
-/// keys, drawn to a test terminal. Keys are pressed at [`noon`].
+/// keys, drawn to a test terminal. Keys are pressed at [`noon`]. History is
+/// off unless a test turns it on.
 struct Tui {
     monitor: Monitor,
     source: Source,
@@ -51,6 +53,7 @@ struct Tui {
     width: u16,
     client: Client,
     requests: Requests,
+    history: HistoryWriter,
 }
 
 impl Tui {
@@ -74,6 +77,7 @@ impl Tui {
             width: 120,
             client,
             requests,
+            history: HistoryWriter::start(Target::Off, noon()),
         }
     }
 
@@ -86,6 +90,7 @@ impl Tui {
             &mut self.monitor,
             &mut self.ui,
             &mut self.source,
+            &self.history,
             noon(),
         );
         reply.recv().unwrap().status()

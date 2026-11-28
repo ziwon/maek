@@ -5,17 +5,19 @@
 use std::fmt;
 use std::io::{Cursor, Read as _};
 use std::net::SocketAddr;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvError, Sender};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use maek_core::health::Health;
 use maek_core::model::{Observation, RtspTransport, StreamId};
 use maek_core::monitor::{AlreadyMonitored, Monitor, StreamState, Transition};
+use maek_history::StreamSummary;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tiny_http::{Header, Server};
 
+use crate::history::{HistoryWriter, Reading, StreamHistory};
 use crate::source::{self, Source};
 
 const EVENTS_DEFAULT: usize = 100;
@@ -39,6 +41,7 @@ enum ApiCommand {
     Events {
         limit: usize,
     },
+    History,
 }
 
 /// The bearer token every API request must carry. `Debug` hides it.
@@ -64,10 +67,41 @@ impl fmt::Debug for Token {
     }
 }
 
-/// A request waiting for the front end, and where its reply goes.
+/// A request waiting for the front end, and where its answer goes.
 struct Call {
     command: ApiCommand,
-    reply: Sender<Reply>,
+    reply: Sender<Answer>,
+}
+
+/// What the front end hands back for a request. A history read is waited
+/// for by the server thread, so the front end never waits on the disk.
+enum Answer {
+    Ready(Reply),
+    History(Reading),
+}
+
+impl Answer {
+    fn into_reply(self) -> Reply {
+        match self {
+            Self::Ready(reply) => reply,
+            Self::History(reading) => match reading.wait() {
+                Ok(streams) => {
+                    let streams: Vec<HistoryView> = streams.iter().map(HistoryView::of).collect();
+                    Reply::json(200, &streams)
+                }
+                Err(error) => Reply::error(503, error),
+            },
+        }
+    }
+}
+
+/// The reply to one request, once the front end has answered it.
+pub struct Pending(Receiver<Answer>);
+
+impl Pending {
+    pub fn recv(self) -> Result<Reply, RecvError> {
+        self.0.recv().map(Answer::into_reply)
+    }
 }
 
 /// Requests the server hands to the front end. Without a server, none arrive.
@@ -80,11 +114,12 @@ impl Requests {
         &self,
         monitor: &mut Monitor,
         source: &mut Source,
+        history: &HistoryWriter,
         at: SystemTime,
     ) -> Vec<Transition> {
         let mut changes = Vec::new();
         for Call { command, reply } in self.0.try_iter() {
-            let (answer, change) = apply(command, monitor, source, at);
+            let (answer, change) = apply(command, monitor, source, history, at);
             changes.extend(change);
             let _ = reply.send(answer);
         }
@@ -167,18 +202,18 @@ fn same(given: &[u8], expected: &[u8]) -> bool {
 }
 
 /// Queues a request for the front end, or rejects it at once when it asks for
-/// nothing the API has. The reply arrives on the returned channel.
-fn submit(calls: &Sender<Call>, method: &str, url: &str, body: &[u8]) -> Receiver<Reply> {
+/// nothing the API has.
+fn submit(calls: &Sender<Call>, method: &str, url: &str, body: &[u8]) -> Pending {
     let (reply, answer) = mpsc::channel();
     match parse(method, url, body) {
         Ok(command) => {
             let _ = calls.send(Call { command, reply });
         }
         Err(rejected) => {
-            let _ = reply.send(rejected);
+            let _ = reply.send(Answer::Ready(rejected));
         }
     }
-    answer
+    Pending(answer)
 }
 
 /// Reads a request as the command it asks for, or as the reply that rejects it.
@@ -197,10 +232,11 @@ fn parse(method: &str, url: &str, body: &[u8]) -> Result<ApiCommand, Reply> {
         (["", "v1", "events"], "GET") => ApiCommand::Events {
             limit: limit(query)?,
         },
+        (["", "v1", "history"], "GET") => ApiCommand::History,
         (["", "v1", "streams"], _) => return Err(wrong_method("GET, POST")),
         (["", "v1", "streams", _], _) => return Err(wrong_method("DELETE")),
         (["", "v1", "streams", _, "pause" | "resume"], _) => return Err(wrong_method("POST")),
-        (["", "v1", "events"], _) => return Err(wrong_method("GET")),
+        (["", "v1", "events" | "history"], _) => return Err(wrong_method("GET")),
         _ => return Err(not_found()),
     };
     Ok(command)
@@ -282,15 +318,23 @@ fn limit(query: &str) -> Result<usize, Reply> {
     }
 }
 
-/// Carries out a command on the monitor and the source. Returns the reply,
-/// and the health change it made, if any.
+/// Carries out a command on the monitor and the source, or reads the
+/// history. Returns the answer, and the health change it made, if any.
 fn apply(
     command: ApiCommand,
     monitor: &mut Monitor,
     source: &mut Source,
+    history: &HistoryWriter,
     at: SystemTime,
-) -> (Reply, Option<Transition>) {
-    match command {
+) -> (Answer, Option<Transition>) {
+    let (reply, change) = match command {
+        ApiCommand::History => {
+            let answer = history.read(at).map_or_else(
+                || Answer::Ready(Reply::error(404, "history is off")),
+                Answer::History,
+            );
+            return (answer, None);
+        }
         ApiCommand::ListStreams => {
             let streams: Vec<StreamView> = monitor.streams().iter().map(StreamView::of).collect();
             (Reply::json(200, &streams), None)
@@ -344,7 +388,8 @@ fn apply(
                 .collect();
             (Reply::json(200, &events), None)
         }
-    }
+    };
+    (Answer::Ready(reply), change)
 }
 
 /// The reply to a pause or resume, which either `changed` the stream or found
@@ -456,6 +501,58 @@ impl<'a> EventView<'a> {
     }
 }
 
+#[derive(Serialize)]
+struct HistoryView<'a> {
+    id: &'a str,
+    name: &'a str,
+    windows: WindowsView,
+    last_incident: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WindowsView {
+    #[serde(rename = "24h")]
+    day: WindowView,
+    #[serde(rename = "7d")]
+    week: WindowView,
+    #[serde(rename = "30d")]
+    month: WindowView,
+}
+
+/// Whole seconds, as `maek history --csv` gives them.
+#[derive(Serialize)]
+struct WindowView {
+    down_secs: u64,
+    unmeasured_secs: u64,
+    degraded_secs: u64,
+    paused_secs: u64,
+    incidents: u64,
+}
+
+impl<'a> HistoryView<'a> {
+    fn of(stream: &'a StreamHistory) -> Self {
+        let [day, week, month] = stream.windows.each_ref().map(WindowView::of);
+        Self {
+            id: stream.stream.as_str(),
+            name: &stream.name,
+            windows: WindowsView { day, week, month },
+            last_incident: stream.last_incident().map(crate::utc_timestamp),
+        }
+    }
+}
+
+impl WindowView {
+    fn of(summary: &StreamSummary) -> Self {
+        Self {
+            down_secs: summary.down.as_secs(),
+            unmeasured_secs: summary.unmeasured.as_secs(),
+            degraded_secs: summary.degraded.as_secs(),
+            paused_secs: summary.paused.as_secs(),
+            incidents: summary.incidents,
+        }
+    }
+}
+
 /// An HTTP status with an optional JSON body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -511,7 +608,7 @@ pub fn connect() -> (Client, Requests) {
 
 #[cfg(test)]
 impl Client {
-    pub fn send(&self, method: &str, url: &str, body: &str) -> Receiver<Reply> {
+    pub fn send(&self, method: &str, url: &str, body: &str) -> Pending {
         submit(&self.0, method, url, body.as_bytes())
     }
 }

@@ -181,7 +181,7 @@ fn summary(name: &str, url: &str) -> StreamSummary {
 
 /// A day, a week and a month of two streams. Only down and unmeasured time
 /// count as downtime.
-fn windows() -> Vec<Vec<StreamSummary>> {
+fn windows() -> Vec<StreamHistory> {
     let dock = summary("dock, east", "rtp://239.1.1.1:5004");
     let lobby = |down: u64, unmeasured: u64, incidents| StreamSummary {
         down: Duration::from_secs(down),
@@ -193,9 +193,16 @@ fn windows() -> Vec<Vec<StreamSummary>> {
         ..summary("lobby", "rtsp://cam/lobby")
     };
     vec![
-        vec![dock.clone(), lobby(0, 5, 1)],
-        vec![dock.clone(), lobby(3_600, 5, 2)],
-        vec![dock, lobby(3_600, 400_000, 3)],
+        StreamHistory {
+            stream: dock.stream.clone(),
+            name: dock.name.clone(),
+            windows: [dock.clone(), dock.clone(), dock],
+        },
+        StreamHistory {
+            stream: id("rtsp://cam/lobby"),
+            name: "lobby".into(),
+            windows: [lobby(0, 5, 1), lobby(3_600, 5, 2), lobby(3_600, 400_000, 3)],
+        },
     ]
 }
 
@@ -220,5 +227,89 @@ NAME,24H DOWN,24H INCIDENTS,7D DOWN,7D INCIDENTS,30D DOWN,30D INCIDENTS,LAST INC
 \"dock, east\",0,0,0,0,0,0,
 lobby,5,1,3605,2,403600,3,2026-11-18T11:06:40Z
 "
+    );
+}
+
+/// A stream's name, its downtime in seconds and incidents in each window,
+/// and its last incident.
+type Tally = (String, [(u64, u64); 3], Option<SystemTime>);
+
+fn tallies(streams: &[StreamHistory]) -> Vec<Tally> {
+    streams
+        .iter()
+        .map(|stream| {
+            let windows = stream
+                .windows
+                .each_ref()
+                .map(|summary| (downtime(summary).as_secs(), summary.incidents));
+            (stream.name.clone(), windows, stream.last_incident())
+        })
+        .collect()
+}
+
+fn read_now(history: &HistoryWriter, now: SystemTime) -> Result<Vec<StreamHistory>, String> {
+    history.read(now).expect("history is on").wait()
+}
+
+#[test]
+fn a_read_counts_the_current_health_until_the_time_it_asks_about() {
+    for in_file in [false, true] {
+        let file = TempFile::new("history-read");
+        let target = if in_file {
+            Target::File(Some(file.0.clone()))
+        } else {
+            Target::Memory
+        };
+        let lobby = StreamSpec::new("lobby", "rtsp://admin:secret@cam/lobby");
+        let dock = StreamSpec::new("dock", "rtp://239.1.1.1:5004");
+        let mut monitor = Monitor::new([lobby.clone(), dock.clone()], Thresholds::default());
+        let mut history = HistoryWriter::start(target, at(0));
+
+        monitor.record(&lobby.id, healthy(), at(1));
+        monitor.record(&dock.id, healthy(), at(1));
+        monitor.record(&lobby.id, DOWN, at(10));
+        history.feed(&monitor, at(10));
+        assert_eq!(
+            tallies(&read_now(&history, at(25)).unwrap()),
+            [
+                ("dock".into(), [(0, 0); 3], None),
+                ("lobby".into(), [(15, 1); 3], Some(at(10))),
+            ],
+            "in a file: {in_file}"
+        );
+
+        monitor.record(&lobby.id, healthy(), at(30));
+        history.feed(&monitor, at(30));
+        let read = read_now(&history, at(40)).unwrap();
+        assert_eq!(tallies(&read)[1].1, [(20, 1); 3], "in a file: {in_file}");
+        assert_eq!(read[1].stream, id("rtsp://cam/lobby"));
+        history.close(&monitor, at(40));
+        assert_eq!(history.error(), None);
+    }
+}
+
+#[test]
+fn reading_says_when_history_is_off_or_why_it_stopped() {
+    assert!(
+        HistoryWriter::start(Target::Off, at(0))
+            .read(at(1))
+            .is_none()
+    );
+
+    let blocker = TempFile::new("history-read-blocker");
+    fs::write(&blocker.0, "not a directory").unwrap();
+    let path = blocker.0.join("history.sqlite3");
+    let history = HistoryWriter::start(Target::File(Some(path.clone())), at(0));
+    let error = read_now(&history, at(1)).unwrap_err();
+    assert!(
+        error.starts_with(&format!("history stopped: cannot open {}", path.display())),
+        "{error}"
+    );
+    assert_eq!(history.error(), Some(error.as_str()));
+
+    let homeless = HistoryWriter::start(Target::File(None), at(0));
+    assert_eq!(
+        read_now(&homeless, at(1)),
+        Err("history is off: neither XDG_STATE_HOME nor HOME is set".into())
     );
 }

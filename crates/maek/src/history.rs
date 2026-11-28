@@ -1,12 +1,12 @@
-//! Recording the monitor's health changes in the history file, and
-//! `maek history`, which reads them back.
+//! Recording the monitor's health changes in the history file, and reading
+//! them back for `maek history`, the TUI's History view and the API.
 
 use std::collections::HashMap;
 use std::env;
 use std::io::{self, Write as _};
 use std::iter;
-use std::path::PathBuf;
-use std::sync::mpsc::{Sender, channel};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -23,12 +23,78 @@ use crate::config::{self, Config};
 /// loses at most this much of the time spent in the last health.
 const TOUCH_PERIOD: Duration = Duration::from_secs(30);
 
-/// The windows `maek history` shows, with their column labels.
-const WINDOWS: [(Window, &str); 3] = [
+/// The windows every reader shows, with their column labels.
+pub const WINDOWS: [(Window, &str); 3] = [
     (Window::Day, "24H"),
     (Window::Week, "7D"),
     (Window::Month, "30D"),
 ];
+
+/// What one stream went through in each of [`WINDOWS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamHistory {
+    pub stream: StreamId,
+    pub name: String,
+    /// In the order of [`WINDOWS`].
+    pub windows: [StreamSummary; WINDOWS.len()],
+}
+
+impl StreamHistory {
+    /// When its latest incident began, within the widest window.
+    pub fn last_incident(&self) -> Option<SystemTime> {
+        self.windows[WINDOWS.len() - 1].last_incident
+    }
+}
+
+/// The time a stream spent down or unmeasured, when maek got no media from it.
+pub fn downtime(summary: &StreamSummary) -> Duration {
+    summary.down + summary.unmeasured
+}
+
+/// The column labels for the windows: each one's downtime, then incidents.
+pub fn window_columns() -> impl Iterator<Item = String> {
+    WINDOWS
+        .iter()
+        .flat_map(|(_, label)| [format!("{label} DOWN"), format!("{label} INCIDENTS")])
+}
+
+/// Every stream `store` names, over each of [`WINDOWS`] at `now`. The store
+/// must be one snapshot, so that every window lists the same streams.
+fn read(store: &Store, now: SystemTime) -> Result<Vec<StreamHistory>> {
+    let [day, week, month] = WINDOWS.map(|(window, _)| store.summary(window, now));
+    let streams = day?.into_iter().zip(week?).zip(month?);
+    Ok(streams
+        .map(|((day, week), month)| StreamHistory {
+            stream: day.stream.clone(),
+            name: day.name.clone(),
+            windows: [day, week, month],
+        })
+        .collect())
+}
+
+/// A read's answer: the histories, or why there are none.
+type Answer = Result<Vec<StreamHistory>, String>;
+
+/// Stream histories on their way from the writer's thread.
+#[derive(Debug)]
+pub struct Reading {
+    answer: Receiver<Answer>,
+    error: Arc<OnceLock<String>>,
+}
+
+impl Reading {
+    pub fn wait(self) -> Answer {
+        self.answer.recv().unwrap_or_else(|_| Err(self.stopped()))
+    }
+
+    /// Why a read went unanswered: the thread stopped, and set its error first.
+    fn stopped(&self) -> String {
+        self.error
+            .get()
+            .cloned()
+            .unwrap_or_else(|| "history stopped".into())
+    }
+}
 
 /// Where health changes are recorded.
 pub enum Target {
@@ -60,16 +126,22 @@ pub fn default_path() -> Option<PathBuf> {
     Some(state_home.join("maek").join("history.sqlite3"))
 }
 
-/// One write for the thread that owns the history file.
+/// One request for the thread that owns the history file.
 enum Write {
     Name(StreamId, String),
     Change(Transition, String),
     Touch(SystemTime),
+    /// Records that maek is running at the time, then reads every stream's
+    /// history up to it.
+    Read(SystemTime, Sender<Answer>),
 }
 
 /// Sends the monitor's health changes to a thread that owns the history
 /// file, so a front end never waits on the disk.
 pub struct HistoryWriter {
+    /// Whether history is on, which `--no-history` and `history = false` turn
+    /// off. It can be on and have stopped.
+    enabled: bool,
     /// `None` when history is off or could not start.
     writes: Option<Sender<Write>>,
     thread: Option<JoinHandle<()>>,
@@ -85,6 +157,7 @@ impl HistoryWriter {
     /// Starts a session at `at`. The writer's thread opens the file.
     pub fn start(target: Target, at: SystemTime) -> Self {
         let mut writer = Self {
+            enabled: !matches!(target, Target::Off),
             writes: None,
             thread: None,
             error: Arc::default(),
@@ -121,19 +194,26 @@ impl HistoryWriter {
                     .and_then(|mut store| store.begin_session(at).map(|()| store))
                     .with_context(|| format!("cannot open {place}"))
                     .and_then(|mut store| {
-                        for write in received {
+                        for write in &received {
                             match write {
                                 Write::Name(stream, name) => store.name(&stream, &name),
                                 Write::Change(change, detail) => store.append(&change, &detail),
                                 Write::Touch(at) => store.touch(at),
+                                Write::Read(now, answer) => store.touch(now).map(|()| {
+                                    let read = read_back(&store, path.as_deref(), now)
+                                        .with_context(|| format!("cannot read {place}"));
+                                    let _ = answer.send(read.map_err(|error| format!("{error:#}")));
+                                }),
                             }
                             .with_context(|| format!("cannot write {place}"))?;
                         }
                         Ok(())
                     });
+                // Reads still queued go unanswered only once the error says why.
                 if let Err(stopped) = result {
                     let _ = error.set(format!("history stopped: {stopped:#}"));
                 }
+                drop(received);
             });
         match thread {
             Ok(thread) => {
@@ -194,6 +274,31 @@ impl HistoryWriter {
     pub fn error(&self) -> Option<&str> {
         self.error.get().map(String::as_str)
     }
+
+    /// Asks the writer's thread for every stream's history at `now`, after
+    /// the writes sent before. `None` when history is off.
+    pub fn read(&self, now: SystemTime) -> Option<Reading> {
+        if !self.enabled {
+            return None;
+        }
+        let (answer, answered) = channel();
+        if let Some(writes) = &self.writes {
+            let _ = writes.send(Write::Read(now, answer));
+        }
+        Some(Reading {
+            answer: answered,
+            error: Arc::clone(&self.error),
+        })
+    }
+}
+
+/// Reads every stream's history from a snapshot of the file, through a
+/// connection of its own, or from the in-memory store, which has no file.
+fn read_back(store: &Store, path: Option<&Path>, now: SystemTime) -> Result<Vec<StreamHistory>> {
+    match path {
+        Some(path) => read(&Store::open_read_only(path)?, now),
+        None => read(store, now),
+    }
 }
 
 /// `maek history`: each stream's downtime and incidents over the last day,
@@ -210,19 +315,13 @@ pub fn show(args: &HistoryArgs) -> Result<()> {
         );
         return Ok(());
     }
-    let now = SystemTime::now();
-    let windows = Store::open_read_only(&path)
-        .and_then(|store| {
-            WINDOWS
-                .iter()
-                .map(|&(window, _)| store.summary(window, now))
-                .collect::<Result<Vec<_>>>()
-        })
+    let streams = Store::open_read_only(&path)
+        .and_then(|store| read(&store, SystemTime::now()))
         .with_context(|| format!("cannot read {}", path.display()))?;
     let text = if args.csv {
-        csv(&windows)
+        csv(&streams)
     } else {
-        table(&windows)
+        table(&streams)
     };
     let _ = io::stdout().write_all(text.as_bytes());
     Ok(())
@@ -241,32 +340,25 @@ fn configured_path() -> Result<PathBuf> {
 }
 
 /// A header, then one row per stream: its name, its downtime and incidents
-/// in each window, and its last incident. `windows` holds one summary per
-/// [`WINDOWS`] entry, each listing the same streams in the same order.
+/// in each window, and its last incident.
 fn rows(
-    windows: &[Vec<StreamSummary>],
+    streams: &[StreamHistory],
     duration: fn(Duration) -> String,
     never: &str,
 ) -> Vec<Vec<String>> {
     let header = iter::once("NAME".to_owned())
-        .chain(
-            WINDOWS
-                .iter()
-                .flat_map(|(_, label)| [format!("{label} DOWN"), format!("{label} INCIDENTS")]),
-        )
+        .chain(window_columns())
         .chain(iter::once("LAST INCIDENT".to_owned()))
         .collect();
-    let widest = &windows[WINDOWS.len() - 1];
-    let streams = widest.iter().enumerate().map(|(index, stream)| {
+    let streams = streams.iter().map(|stream| {
         let mut row = vec![stream.name.clone()];
-        for window in windows {
-            let summary = &window[index];
-            row.push(duration(summary.down + summary.unmeasured));
+        for summary in &stream.windows {
+            row.push(duration(downtime(summary)));
             row.push(summary.incidents.to_string());
         }
         row.push(
             stream
-                .last_incident
+                .last_incident()
                 .map_or_else(|| never.to_owned(), crate::utc_timestamp),
         );
         row
@@ -274,8 +366,8 @@ fn rows(
     iter::once(header).chain(streams).collect()
 }
 
-fn table(windows: &[Vec<StreamSummary>]) -> String {
-    let rows = rows(windows, crate::short_duration, "—");
+fn table(streams: &[StreamHistory]) -> String {
+    let rows = rows(streams, crate::short_duration, "—");
     let widths: Vec<usize> = (0..rows[0].len())
         .map(|column| {
             let cells = rows.iter().map(|row| row[column].chars().count());
@@ -303,10 +395,10 @@ fn table(windows: &[Vec<StreamSummary>]) -> String {
     text
 }
 
-fn csv(windows: &[Vec<StreamSummary>]) -> String {
+fn csv(streams: &[StreamHistory]) -> String {
     let seconds = |duration: Duration| duration.as_secs().to_string();
     let mut text = String::new();
-    for row in rows(windows, seconds, "") {
+    for row in rows(streams, seconds, "") {
         let cells: Vec<String> = row.iter().map(|cell| csv_field(cell)).collect();
         text.push_str(&cells.join(","));
         text.push('\n');

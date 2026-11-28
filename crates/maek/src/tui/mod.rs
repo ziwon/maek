@@ -71,7 +71,7 @@ fn event_loop(
     let mut ui = Ui::default();
     loop {
         let now = SystemTime::now();
-        serve(requests, monitor, &mut ui, &mut source, now);
+        serve(requests, monitor, &mut ui, &mut source, history, now);
         for (id, observation) in source.drain() {
             observe(monitor, &mut ui, &id, observation, now);
         }
@@ -120,10 +120,11 @@ fn serve(
     monitor: &mut Monitor,
     ui: &mut Ui,
     source: &mut Source,
+    history: &HistoryWriter,
     at: SystemTime,
 ) {
     let anchor = ui.anchor(monitor);
-    let changes = requests.answer(monitor, source, at).len();
+    let changes = requests.answer(monitor, source, history, at).len();
     if let Some(anchor) = anchor {
         ui.restore(monitor, anchor);
     }

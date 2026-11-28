@@ -8,6 +8,7 @@ use maek_core::monitor::Cause;
 use serde_json::Value;
 
 use super::*;
+use crate::history::Target;
 
 /// 2026-11-28T04:05:06Z plus `seconds`.
 fn at(seconds: u64) -> SystemTime {
@@ -43,6 +44,7 @@ struct Front {
     requests: Requests,
     /// Every health change the answers made, oldest first.
     changes: Vec<Transition>,
+    history: HistoryWriter,
 }
 
 impl Front {
@@ -56,6 +58,7 @@ impl Front {
             client,
             requests,
             changes: Vec::new(),
+            history: HistoryWriter::start(Target::Off, at(0)),
         }
     }
 
@@ -72,7 +75,7 @@ impl Front {
         let reply = self.client.send(method, url, body);
         let changes = self
             .requests
-            .answer(&mut self.monitor, &mut self.source, at);
+            .answer(&mut self.monitor, &mut self.source, &self.history, at);
         self.changes.extend(changes);
         let reply = reply.recv().unwrap();
         let body = reply
@@ -211,6 +214,8 @@ fn each_endpoint_parses_to_its_command() {
             "",
             ApiCommand::Events { limit: 1000 },
         ),
+        ("GET", "/v1/history", "", ApiCommand::History),
+        ("GET", "/v1/history?window=7d", "", ApiCommand::History),
     ] {
         assert_eq!(
             parse(method, url, body.as_bytes()),
@@ -230,11 +235,13 @@ fn unknown_paths_wrong_methods_and_bad_ids_are_rejected() {
         ("POST", "/v1/streams//pause", 404, None),
         ("POST", "/v1/streams/x/stop", 404, None),
         ("GET", "/v1/events/latest", 404, None),
+        ("GET", "/v1/history/lobby", 404, None),
         ("PUT", "/v1/streams", 405, Some("GET, POST")),
         ("GET", "/v1/streams/x", 405, Some("DELETE")),
         ("DELETE", "/v1/streams/x/pause", 405, Some("POST")),
         ("GET", "/v1/streams/x/resume", 405, Some("POST")),
         ("POST", "/v1/events", 405, Some("GET")),
+        ("DELETE", "/v1/history", 405, Some("GET")),
         ("DELETE", "/v1/streams/%ZZ", 400, None),
         ("DELETE", "/v1/streams/rtsp%3", 400, None),
         ("DELETE", "/v1/streams/%C3%28", 400, None),
@@ -718,8 +725,7 @@ fn the_server_checks_the_token_then_waits_for_the_front_end() {
 
     let mut front = Front::cameras();
     while !client.is_finished() {
-        requests.answer(&mut front.monitor, &mut front.source, at(0));
-        std::thread::sleep(Duration::from_millis(5));
+        front.answer_one_tick(&requests, at(0));
     }
     let [refused, removed, again] = client.join().unwrap();
 
@@ -735,4 +741,112 @@ fn the_server_checks_the_token_then_waits_for_the_front_end() {
     assert!(again.starts_with("HTTP/1.1 404 "), "{again}");
     assert!(again.ends_with(r#"{"error":"rtsp://cam-1/live is not monitored"}"#));
     assert_eq!(front.monitor.streams().len(), 1);
+}
+
+impl Front {
+    /// Answers the server's requests once, as one pass of a front end's loop.
+    fn answer_one_tick(&mut self, requests: &Requests, at: SystemTime) {
+        requests.answer(&mut self.monitor, &mut self.source, &self.history, at);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    /// The same front end, recording its changes in an in-memory history
+    /// whose session starts at `at(0)`.
+    fn with_history(mut self) -> Self {
+        self.history = HistoryWriter::start(Target::Memory, at(0));
+        self
+    }
+}
+
+#[test]
+fn history_lists_each_stream_over_each_window_up_to_now() {
+    let mut front = Front::cameras().with_history();
+    front.observe("rtsp://cam-1/live", measured(0.5, Some(25.0)), at(1));
+    front.observe(
+        "rtp://239.1.1.1:5004",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        at(5),
+    );
+    front.observe(
+        "rtsp://cam-1/live",
+        Observation::Unreachable(Unreachable::Timeout),
+        at(10),
+    );
+    front.observe("rtsp://cam-1/live", measured(0.5, Some(25.0)), at(25));
+    front.history.feed(&front.monitor, at(25));
+
+    let window = |down: u64, unmeasured: u64, incidents: u64| {
+        serde_json::json!({
+            "down_secs": down,
+            "unmeasured_secs": unmeasured,
+            "degraded_secs": 0,
+            "paused_secs": 0,
+            "incidents": incidents,
+        })
+    };
+    let dock = window(0, 35, 1);
+    let lobby = window(15, 0, 1);
+    assert_eq!(
+        front.call("GET", "/v1/history", "", at(40)),
+        (
+            200,
+            serde_json::json!([
+                {
+                    "id": "rtp://239.1.1.1:5004",
+                    "name": "dock",
+                    "windows": {"24h": dock, "7d": dock, "30d": dock},
+                    "last_incident": "2026-11-28T04:05:11Z",
+                },
+                {
+                    "id": "rtsp://cam-1/live",
+                    "name": "lobby",
+                    "windows": {"24h": lobby, "7d": lobby, "30d": lobby},
+                    "last_incident": "2026-11-28T04:05:16Z",
+                },
+            ])
+        )
+    );
+}
+
+#[test]
+fn history_is_404_when_off_and_503_once_stopped() {
+    let mut front = Front::cameras();
+    assert_eq!(
+        front.call("GET", "/v1/history", "", at(1)),
+        (404, error("history is off"))
+    );
+
+    front.history = HistoryWriter::start(Target::File(None), at(0));
+    assert_eq!(
+        front.call("GET", "/v1/history", "", at(1)),
+        (
+            503,
+            error("history is off: neither XDG_STATE_HOME nor HOME is set")
+        )
+    );
+}
+
+#[test]
+fn the_server_waits_for_the_history_without_holding_up_the_front_end() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let requests = start(Some(SocketAddr::from(([127, 0, 0, 1], port))), None).unwrap();
+    let client = std::thread::spawn(move || http(port, "GET", "/v1/history", None));
+
+    let mut front = Front::cameras().with_history();
+    front.observe("rtsp://cam-1/live", measured(0.5, Some(25.0)), at(1));
+    front.history.feed(&front.monitor, at(1));
+    while !client.is_finished() {
+        front.answer_one_tick(&requests, at(2));
+    }
+    let response = client.join().unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let body = response.split("\r\n\r\n").nth(1).unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body[0]["name"], "dock");
+    assert_eq!(body[1]["name"], "lobby");
+    assert_eq!(body[1]["windows"]["24h"]["incidents"], 0);
 }
