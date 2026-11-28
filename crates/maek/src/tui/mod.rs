@@ -1,17 +1,18 @@
 //! Terminal front end. Reads the monitor and renders it; holds no monitoring
 //! logic of its own.
 
+mod chrome;
+mod streams;
+
 use std::time::SystemTime;
 
 use anyhow::Result;
-use maek_core::health::Health;
-use maek_core::model::Observation;
-use maek_core::monitor::{Monitor, StreamState};
+use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Row, Table, TableState};
+use ratatui::style::{Color, Style};
+use ratatui::text::Line;
+use ratatui::widgets::TableState;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::POLL_PERIOD;
@@ -65,157 +66,12 @@ fn draw(frame: &mut Frame, monitor: &Monitor, selection: &mut TableState, now: S
     ])
     .areas(frame.area());
 
-    frame.render_widget(summary(monitor), summary_area);
-    frame.render_stateful_widget(table(monitor, now), table_area, selection);
+    frame.render_widget(chrome::summary(monitor), summary_area);
+    frame.render_stateful_widget(streams::table(monitor, now), table_area, selection);
     frame.render_widget(
         Line::styled(" q quit   ↑/↓ select", Style::new().fg(Color::DarkGray)),
         help_area,
     );
-}
-
-const HEALTH_ORDER: [Health; 5] = [
-    Health::Healthy,
-    Health::Degraded,
-    Health::Unmeasured,
-    Health::Down,
-    Health::Unknown,
-];
-
-fn label(health: Health) -> &'static str {
-    match health {
-        Health::Unknown => "? unknown",
-        Health::Healthy => "● healthy",
-        Health::Degraded => "▲ degraded",
-        Health::Unmeasured => "◌ unmeasured",
-        Health::Down => "✖ down",
-    }
-}
-
-fn color(health: Health) -> Color {
-    match health {
-        Health::Unknown => Color::DarkGray,
-        Health::Healthy => Color::Green,
-        Health::Degraded => Color::Yellow,
-        Health::Unmeasured => Color::Magenta,
-        Health::Down => Color::Red,
-    }
-}
-
-fn summary(monitor: &Monitor) -> Line<'static> {
-    let streams = monitor.streams();
-    let mut spans = vec![
-        Span::styled(" maek ", Style::new().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" {} streams", streams.len())),
-    ];
-    for health in HEALTH_ORDER {
-        let count = streams.iter().filter(|s| s.health == health).count();
-        if count > 0 {
-            spans.push(Span::styled(
-                format!("   {count} {}", label(health)),
-                Style::new().fg(color(health)),
-            ));
-        }
-    }
-    Line::from(spans)
-}
-
-fn table(monitor: &Monitor, now: SystemTime) -> Table<'static> {
-    let header = Row::new([
-        "STATE", "NAME", "FOR", "BITRATE", "LOSS", "JITTER", "FPS", "TREND", "INFO",
-    ])
-    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
-    let widths = [
-        Constraint::Length(12),
-        Constraint::Length(18),
-        Constraint::Length(8),
-        Constraint::Length(10),
-        Constraint::Length(6),
-        Constraint::Length(8),
-        Constraint::Length(5),
-        Constraint::Length(TREND_WIDTH as u16),
-        Constraint::Min(10),
-    ];
-    Table::new(
-        monitor.streams().iter().map(|stream| row(stream, now)),
-        widths,
-    )
-    .header(header)
-    .column_spacing(2)
-    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-}
-
-fn row(stream: &StreamState, now: SystemTime) -> Row<'static> {
-    let dash = || "—".to_owned();
-    let (bitrate, loss, jitter, fps, info) = match stream.latest() {
-        Some(Observation::Measured(sample)) => (
-            format!("{:.0} kbps", sample.bitrate_kbps),
-            format!("{:.1}%", sample.loss_pct),
-            format!("{:.1} ms", sample.jitter_ms),
-            sample.fps.map_or_else(dash, |fps| format!("{fps:.0}")),
-            stream.spec.id.to_string(),
-        ),
-        Some(Observation::Unmeasured(reason)) => {
-            (dash(), dash(), dash(), dash(), reason.to_string())
-        }
-        Some(Observation::Unreachable(reason)) => {
-            (dash(), dash(), dash(), dash(), reason.to_string())
-        }
-        None => (dash(), dash(), dash(), dash(), stream.spec.id.to_string()),
-    };
-    let health_style = Style::new().fg(color(stream.health));
-    Row::new([
-        Cell::new(label(stream.health)).style(health_style),
-        Cell::new(stream.spec.name.clone()),
-        Cell::new(health_duration(stream.since, now)),
-        Cell::new(bitrate),
-        Cell::new(loss),
-        Cell::new(jitter),
-        Cell::new(fps),
-        Cell::new(trend(stream)).style(health_style),
-        Cell::new(info).style(Style::new().fg(Color::DarkGray)),
-    ])
-}
-
-fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
-    let Some(since) = since else {
-        return "—".into();
-    };
-    let seconds = now.duration_since(since).unwrap_or_default().as_secs();
-    let minutes = seconds / 60;
-    let hours = minutes / 60;
-    match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 => format!("{minutes}m"),
-        3600..=86399 => format!("{hours}h{:02}m", minutes % 60),
-        _ => format!("{}d{:02}h", hours / 24, hours % 24),
-    }
-}
-
-const TREND_WIDTH: usize = 20;
-
-/// Bitrate of the most recent observations as a bar per observation, scaled
-/// to the highest bitrate in the stream's history. Gaps are observations
-/// without a measurement.
-fn trend(stream: &StreamState) -> String {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let bitrate = |observation: &Observation| match observation {
-        Observation::Measured(sample) => Some(sample.bitrate_kbps),
-        _ => None,
-    };
-    let history = stream.history();
-    let peak = history.iter().filter_map(bitrate).fold(0.0, f64::max);
-    let skip = history.len().saturating_sub(TREND_WIDTH);
-    history
-        .iter()
-        .skip(skip)
-        .map(|observation| match bitrate(observation) {
-            Some(kbps) if peak > 0.0 => {
-                let level = (kbps / peak * BARS.len() as f64) as usize;
-                BARS[level.min(BARS.len() - 1)]
-            }
-            _ => ' ',
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -223,10 +79,11 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use maek_core::health::Thresholds;
-    use maek_core::model::{Sample, StreamSpec, Unreachable};
+    use maek_core::model::{Observation, Sample, StreamSpec, Unreachable};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    use super::streams::{TREND_WIDTH, trend};
     use super::*;
 
     fn measured(bitrate_kbps: f64, loss_pct: f64) -> Observation {
