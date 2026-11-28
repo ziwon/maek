@@ -8,17 +8,13 @@
 //! and a collector learns of its own drops in the same window as the gap they
 //! left. Other systems keep no count.
 //!
-//! `recvmsg` costs several times what `recv` does, so the `rtp://` listener
-//! peeks at each header and reads the count only for a datagram out of
-//! sequence. When the last run of reads, from one time the queue ran empty
-//! to the next, took a single datagram, it skips even the peek for the next
-//! one. The kernel drops only once the buffer is full, a full buffer holds at
-//! least two datagrams, and they are all read in one run, so that datagram
-//! cannot be the first after a drop.
+//! The `rtp://` listener peeks at each header to tell which datagrams those
+//! are. A peek costs about 110 ns a datagram, where `recvmsg` adds 520 ns.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use maek_proto::rtp::Packet;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 
@@ -62,7 +58,9 @@ impl ReceiveBuffer {
 pub(super) struct Listener {
     socket: UdpSocket,
     buffer: Vec<u8>,
-    reads: os::Reads,
+    /// The SSRC and sequence number of the RTP packet that would follow the
+    /// last datagram read, when that was RTP.
+    next: Option<(u32, u16)>,
     /// The kernel's drop count as of the last datagram that carried it.
     drops: u32,
     dropped: bool,
@@ -102,7 +100,7 @@ impl Listener {
         Ok(Self {
             socket: UdpSocket::from_std(socket.into())?,
             buffer: vec![0; MAX_DATAGRAM],
-            reads: os::Reads::default(),
+            next: None,
             drops: 0,
             dropped: false,
         })
@@ -114,7 +112,7 @@ impl Listener {
 
     /// Waits for the next datagram.
     pub(super) async fn recv(&mut self) -> io::Result<&[u8]> {
-        let (len, drops) = os::recv(&self.socket, &mut self.buffer, &mut self.reads).await?;
+        let (len, drops) = os::recv(&self.socket, &mut self.buffer, self.next).await?;
         Ok(self.note(len, drops))
     }
 
@@ -138,7 +136,8 @@ impl Listener {
             self.dropped |= drops != self.drops;
             self.drops = drops;
         }
-        self.reads.followed(datagram);
+        self.next = Packet::ssrc_and_sequence(datagram)
+            .map(|(ssrc, sequence)| (ssrc, sequence.wrapping_add(1)));
         datagram
     }
 }
@@ -161,74 +160,26 @@ mod os {
         let _ = setsockopt(socket, sockopt::RxqOvfl, &1);
     }
 
-    /// What the datagrams read so far say about how to read the next one.
-    #[derive(Debug, Default)]
-    pub struct Reads {
-        /// The SSRC and sequence number of the RTP packet that would follow
-        /// the last datagram read, when that was RTP.
-        next: Option<(u32, u16)>,
-        /// Datagrams read since the queue last ran empty.
-        run: u32,
-        /// The run before that took a single datagram.
-        quiet: bool,
-    }
-
-    impl Reads {
-        pub fn followed(&mut self, datagram: &[u8]) {
-            self.next = Packet::ssrc_and_sequence(datagram)
-                .map(|(ssrc, sequence)| (ssrc, sequence.wrapping_add(1)));
-        }
-
-        fn saw<T>(&mut self, read: &io::Result<T>) {
-            match read {
-                Ok(_) => self.run += 1,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock && self.run > 0 => {
-                    self.quiet = self.run == 1;
-                    self.run = 0;
-                }
-                Err(_) => {}
-            }
-        }
-    }
-
     /// The next datagram's length, and the drop count when the datagram does
-    /// not continue the sequence.
+    /// not continue the sequence `next` names.
     pub async fn recv(
         socket: &UdpSocket,
         buffer: &mut [u8],
-        reads: &mut Reads,
+        next: Option<(u32, u16)>,
     ) -> io::Result<(usize, Option<u32>)> {
         let fd = socket.as_raw_fd();
         socket
             .async_io(Interest::READABLE, || {
-                let read = if reads.run == 0 && reads.quiet {
-                    plain(fd, buffer)
+                let mut header = [0; 12];
+                let peeked = nix::sys::socket::recv(fd, &mut header, MsgFlags::MSG_PEEK)?;
+                if next.is_some() && Packet::ssrc_and_sequence(&header[..peeked]) == next {
+                    Ok((nix::sys::socket::recv(fd, buffer, MsgFlags::empty())?, None))
                 } else {
-                    in_order(fd, buffer, reads.next)
-                };
-                reads.saw(&read);
-                read
+                    let (len, _, drops) = counted(fd, buffer)?;
+                    Ok((len, drops))
+                }
             })
             .await
-    }
-
-    fn plain(fd: RawFd, buffer: &mut [u8]) -> io::Result<(usize, Option<u32>)> {
-        Ok((nix::sys::socket::recv(fd, buffer, MsgFlags::empty())?, None))
-    }
-
-    fn in_order(
-        fd: RawFd,
-        buffer: &mut [u8],
-        next: Option<(u32, u16)>,
-    ) -> io::Result<(usize, Option<u32>)> {
-        let mut header = [0; 12];
-        let peeked = nix::sys::socket::recv(fd, &mut header, MsgFlags::MSG_PEEK)?;
-        if next.is_some() && Packet::ssrc_and_sequence(&header[..peeked]) == next {
-            plain(fd, buffer)
-        } else {
-            let (len, _, drops) = counted(fd, buffer)?;
-            Ok((len, drops))
-        }
     }
 
     /// The next datagram's length and sender, and the drop count.
@@ -278,17 +229,10 @@ mod os {
 
     pub fn count_drops(_: &Socket) {}
 
-    #[derive(Debug, Default)]
-    pub struct Reads;
-
-    impl Reads {
-        pub fn followed(&mut self, _: &[u8]) {}
-    }
-
     pub async fn recv(
         socket: &UdpSocket,
         buffer: &mut [u8],
-        _: &mut Reads,
+        _: Option<(u32, u16)>,
     ) -> io::Result<(usize, Option<u32>)> {
         Ok((socket.recv(buffer).await?, None))
     }
