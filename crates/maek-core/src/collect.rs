@@ -111,6 +111,48 @@ mod testing {
         packet
     }
 
+    /// More packets of 1412 bytes than the largest receive buffer maek asks
+    /// for can hold.
+    pub const OVERFLOW: u16 = 6_000;
+
+    /// [`rtp`] padded to 1412 bytes, the size cameras send.
+    pub fn full_rtp(sequence: u16) -> Vec<u8> {
+        let mut packet = rtp(sequence, 7, false);
+        packet.resize(1412, 0xab);
+        packet
+    }
+
+    /// The next `count` observations, oldest first.
+    pub async fn take(mut inbox: Inbox, count: usize) -> Vec<Observation> {
+        let mut observations = Vec::new();
+        for _ in 0..count {
+            let (observation, rest) = next(inbox).await;
+            observations.push(observation);
+            inbox = rest;
+        }
+        observations
+    }
+
+    /// Checks what a collector reported around a burst that overflowed its
+    /// socket: one window says the receiver dropped packets, the window after
+    /// it is measured, and no measurement counts the drops as loss.
+    pub fn assert_drops_are_not_loss(observations: &[Observation]) {
+        let dropped = Observation::Unmeasured(Unmeasured::ReceiverDropped);
+        let at = observations
+            .iter()
+            .position(|observation| *observation == dropped)
+            .unwrap_or_else(|| panic!("no window reported the drops: {observations:?}"));
+        assert!(
+            matches!(observations.get(at + 1), Some(Observation::Measured(_))),
+            "{observations:?}"
+        );
+        for observation in observations {
+            if let Observation::Measured(sample) = observation {
+                assert_eq!(sample.packets_lost, 0, "{observations:?}");
+            }
+        }
+    }
+
     /// Starts a collector for `url`.
     pub fn collect(url: impl Into<String>) -> Inbox {
         let (sender, inbox) = channel();

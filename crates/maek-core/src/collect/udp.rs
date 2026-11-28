@@ -154,6 +154,32 @@ mod tests {
         assert_eq!(sample.setup_latency_ms, None);
     }
 
+    /// This runtime has one thread, so the collector reads nothing while the
+    /// test sends a burst, and the burst overflows the collector's socket.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn packets_this_host_dropped_are_not_loss() {
+        let port = free_port();
+        let (_, inbox) = next(collect(format!("rtp://127.0.0.1:{port}"))).await;
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        for sequence in 0..OVERFLOW {
+            sender
+                .send_to(&full_rtp(sequence), ("127.0.0.1", port))
+                .unwrap();
+        }
+        tokio::spawn(async move {
+            let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            for sequence in OVERFLOW..u16::MAX {
+                let _ = sender
+                    .send_to(&full_rtp(sequence), ("127.0.0.1", port))
+                    .await;
+                sleep(Duration::from_millis(2)).await;
+            }
+        });
+
+        assert_drops_are_not_loss(&take(inbox, 5).await);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_address_is_unmeasured() {
         let inbox = collect(format!("rtp://127.0.0.1:{}", free_port()));

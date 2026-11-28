@@ -293,6 +293,9 @@ mod tests {
         },
         /// Takes UDP, then hangs up after PLAY.
         UdpHangsUp,
+        /// Takes UDP, then sends [`OVERFLOW`] packets back to back without
+        /// yielding, then one every 2 ms.
+        UdpOverflow,
         /// Demands digest credentials for the user `admin`.
         Locked,
         /// Demands credentials and rejects whatever it is given.
@@ -355,7 +358,7 @@ mod tests {
                      m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:video\r\n",
                 ),
                 ("SETUP", Camera::RefusesSetup) => reply("461 Unsupported Transport", "", ""),
-                ("SETUP", Camera::Udp { .. } | Camera::UdpHangsUp) => {
+                ("SETUP", Camera::Udp { .. } | Camera::UdpHangsUp | Camera::UdpOverflow) => {
                     assert!(uri.ends_with("/live/video"), "{uri}");
                     let offer = head
                         .lines()
@@ -403,10 +406,24 @@ mod tests {
 
             if method == "PLAY" {
                 if let Some((sender, even, odd)) = udp.take() {
+                    let client = ("127.0.0.1", even);
+                    if let Camera::UdpOverflow = camera {
+                        let burst = sender.into_std().unwrap();
+                        burst.set_nonblocking(false).unwrap();
+                        for sequence in 0..OVERFLOW {
+                            burst.send_to(&full_rtp(sequence), client).unwrap();
+                        }
+                        burst.set_nonblocking(true).unwrap();
+                        let sender = UdpSocket::from_std(burst).unwrap();
+                        for sequence in OVERFLOW..u16::MAX {
+                            let _ = sender.send_to(&full_rtp(sequence), client).await;
+                            sleep(Duration::from_millis(2)).await;
+                        }
+                        return;
+                    }
                     let Camera::Udp { server_port } = camera else {
                         return;
                     };
-                    let client = ("127.0.0.1", even);
                     let port = sender.local_addr().unwrap().port();
                     let elsewhere = UdpSocket::bind(("127.0.0.2", port)).await.unwrap();
                     elsewhere.send_to(&rtp(1, 7, true), client).await.unwrap();
@@ -605,6 +622,15 @@ mod tests {
             let (silent, _inbox) = next(inbox).await;
             assert_eq!(silent, Observation::Unmeasured(Unmeasured::NoPackets));
         }
+    }
+
+    /// This runtime has one thread, so the collector reads nothing while the
+    /// camera sends its burst, and the burst overflows the collector's socket.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn over_udp_packets_this_host_dropped_are_not_loss() {
+        let inbox = probe(Camera::UdpOverflow, "", RtspTransport::Udp).await;
+        assert_drops_are_not_loss(&take(inbox, 4).await);
     }
 
     #[tokio::test(flavor = "multi_thread")]

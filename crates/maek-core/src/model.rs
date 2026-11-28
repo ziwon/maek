@@ -121,6 +121,10 @@ pub enum Unmeasured {
     CaptureDropped,
     /// An `rtsps://` stream, which a capture cannot read.
     Encrypted,
+    /// The kernel dropped datagrams at maek's own socket in the window,
+    /// because its receive buffer was full, so loss on the network cannot be
+    /// told from maek's own.
+    ReceiverDropped,
 }
 
 impl fmt::Display for Unmeasured {
@@ -134,6 +138,7 @@ impl fmt::Display for Unmeasured {
             Self::NotSeen => "not seen on the wire",
             Self::CaptureDropped => "capture dropped packets",
             Self::Encrypted => "encrypted",
+            Self::ReceiverDropped => "receiver dropped packets",
         })
     }
 }
