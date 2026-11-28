@@ -4,7 +4,7 @@
 media streams are healthy, degraded or down, based on packets it actually
 measured.
 
-Status: early. Not yet supported: `rtsps://`, alerts and history.
+Status: early. Not yet supported: `rtsps://` and alerts.
 
 | URL | What maek does |
 |---|---|
@@ -69,6 +69,47 @@ that triggered the change.
 $ maek --demo --headless --events
 2026-11-28T04:31:57Z lobby unknown -> healthy bitrate=1730kbps loss=0.22% jitter=4.9ms fps=15.3
 ```
+
+## History
+
+maek records every health change in a file, so it can tell you later how
+often a stream was down. The file is `~/.local/state/maek/history.sqlite3`,
+or `$XDG_STATE_HOME/maek/history.sqlite3`, in a directory only you can read.
+Each run of maek adds a session to it. `maek history` reads it back:
+
+```console
+$ maek history
+NAME                  24H DOWN  24H INCIDENTS  7D DOWN  7D INCIDENTS  30D DOWN  30D INCIDENTS  LAST INCIDENT
+rtp://127.0.0.1:5603        7s              2       7s             2        7s              2  2026-11-28T09:10:29Z
+```
+
+- The columns cover the last 24 hours, 7 days and 30 days. DOWN is the time
+  a stream was down or unmeasured, when maek got no media from it. Durations
+  read like the `FOR` column, and LAST INCIDENT is in UTC.
+- An incident is a move into degraded, unmeasured or down from healthy, or a
+  stream's first verdict in a session when that verdict is a problem.
+- A stream holds a health until its next change, and never past the last
+  moment maek was running. Time with maek stopped counts as nothing, so a
+  crash or a night with maek off is not downtime. A running maek records that
+  it is running every 30 s, and when it exits: `q` in the TUI, or Ctrl-C or
+  SIGTERM with `--headless`.
+- Paused time is not downtime, and a pause neither ends an incident nor
+  starts one.
+- `--csv` prints the same columns as comma-separated values, with durations
+  in whole seconds. `--db PATH` reads another file. With no file, `maek
+  history` says so and exits 0.
+- The file names streams by their URL without credentials. `--demo` keeps
+  its history in memory, so simulated streams never reach the file.
+
+```toml
+history = false                                  # record nothing, like --no-history
+history_path = "/var/lib/maek/history.sqlite3"   # record here instead
+```
+
+Put both keys above the config's first `[table]`. Without `--db`,
+`maek history` reads `history_path` from the default config file. When maek
+cannot write the file, it goes on monitoring without history: `--headless`
+prints why on stderr, and the TUI prints it when it exits.
 
 ## The HTTP API
 
@@ -216,7 +257,8 @@ Nothing found prints `# no streams found in <file or interface>` and exits 0.
 | `crates/maek-proto` | Sans-I/O parsing: RTSP, SDP, RTP, RTCP, URLs, auth | nothing in the workspace |
 | `crates/maek-core` | Stream model, health classification, collectors | `maek-proto` |
 | `crates/maek-capture` | Finding RTSP sessions, RTP flows and multicast groups in captured frames, and reading frames through libpcap with its `pcap` feature | `maek-proto` |
-| `crates/maek` | The `maek` binary: CLI, TUI, headless output | `maek-core`, and `maek-capture` with the `capture` feature |
+| `crates/maek-history` | Health changes kept in SQLite, and the time each stream spent in each state | `maek-core` |
+| `crates/maek` | The `maek` binary: CLI, TUI, headless output | `maek-core`, `maek-history`, and `maek-capture` with the `capture` feature |
 
 Rules the split exists to enforce:
 
@@ -226,6 +268,7 @@ Rules the split exists to enforce:
 - `maek-core` never touches a terminal, so it can run headless.
 - Health is decided in one place, `maek_core::health::classify`.
 - The monitor uses the observation times its caller supplies.
+- `maek-history` takes every time from its caller; it never reads a clock.
 - A collector reports what it measured or why it could not; it never invents numbers.
 - Streams are identified by their credential-free URL (`StreamId`), which is the only form that gets logged or stored.
 
