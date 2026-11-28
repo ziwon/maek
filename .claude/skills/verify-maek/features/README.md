@@ -38,7 +38,7 @@ Each feature file starts with an H1 title and one paragraph describing the behav
 ## Features
 
 - [Demo mode](./demo.md) covers simulated streams in the TUI and headless, the built-in set, determinism, incidents, and `--events` output.
-- [TUI](./tui.md): summary and tab lines, the Streams table and its sort orders, row selection, the Detail charts, the Events log, view and quit keys, and hidden credentials.
+- [TUI](./tui.md): summary and tab lines, the Streams table and its sort orders, row selection, the Detail charts, the Events log, adding, removing and pausing streams, view and quit keys, and hidden credentials.
 - [RTP listener](./rtp-listen.md): `rtp://` unicast and multicast reception, loss classification, silence, and listen failures.
 - [RTSP session](./rtsp-session.md): `rtsp://` measurement, Digest auth, and every failure reason.
 - [Config and startup](./config.md): config file, default path, thresholds, interval, merging, and startup errors.
