@@ -196,27 +196,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn syntax_errors_do_not_quote_the_line() {
-        let path = env::temp_dir().join(format!("maek-config-test-{}.toml", std::process::id()));
-        std::fs::write(
-            &path,
-            "[[streams]]\nurl = \"rtsp://admin:secret@cam/live\" junk\n",
-        )
-        .unwrap();
+    /// Loads `text` from a file and returns what `main` would print after
+    /// `invalid config file PATH: `.
+    fn load_error(name: &str, text: &str) -> String {
+        let path = env::temp_dir().join(format!("maek-{name}-{}.toml", std::process::id()));
+        std::fs::write(&path, text).unwrap();
         let error = Config::load(&path).unwrap_err();
         std::fs::remove_file(&path).unwrap();
 
         let shown = format!("{error:?}");
-        assert!(!shown.contains("secret"), "{shown}");
+        let prefix = format!("invalid config file {}: ", path.display());
+        shown.strip_prefix(&prefix).unwrap_or(&shown).to_owned()
+    }
+
+    #[test]
+    fn syntax_errors_do_not_quote_the_line() {
+        let shown = load_error(
+            "syntax",
+            "[[streams]]\nurl = \"rtsp://admin:secret@cam/live\" junk\n",
+        );
         assert_eq!(
             shown,
-            format!(
-                "invalid config file {}: line 2, column 38: \
-                 unexpected key or value, expected newline, `#`",
-                path.display()
-            )
+            "line 2, column 38: unexpected key or value, expected newline, `#`"
         );
+    }
+
+    #[test]
+    fn type_errors_hide_the_password() {
+        for (name, text, expected) in [
+            (
+                "interval",
+                "interval = \"rtsp://admin:secret@cam/live\"\n",
+                "line 1, column 12: invalid type: string \"rtsp://cam/live\", expected f64",
+            ),
+            (
+                "streams",
+                "streams = \"rtsp://admin:secret@cam/live\"\n",
+                "line 1, column 11: invalid type: string \"rtsp://cam/live\", \
+                 expected a sequence",
+            ),
+        ] {
+            assert_eq!(load_error(name, text), expected);
+        }
     }
 
     #[test]
