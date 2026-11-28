@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use pcap::{Capture, Linktype, PacketHeader};
+use pcap::{Activated, Linktype, PacketHeader};
 use thiserror::Error;
 
 use crate::discovery::Discovery;
@@ -27,54 +27,136 @@ pub enum CaptureError {
     File(String, String),
 }
 
+/// Frames read from a capture file or a network interface.
+pub struct Capture {
+    handle: pcap::Capture<dyn Activated>,
+    link: Link,
+    /// The file or interface, for errors.
+    label: String,
+    interface: bool,
+    /// The packets libpcap has said it dropped, so far.
+    dropped: u64,
+}
+
+/// What [`Capture::read`] read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Read<'a> {
+    /// A frame, and the time it was captured since the Unix epoch.
+    Frame { at: Duration, data: &'a [u8] },
+    /// An interface had no frame within the read timeout.
+    Quiet,
+    /// The file has no more frames.
+    End,
+}
+
+impl Capture {
+    /// Opens a file to read from its start, or an interface to capture on in
+    /// promiscuous mode.
+    pub fn open(source: &Source) -> Result<Self, CaptureError> {
+        let label = source.label();
+        let (handle, interface): (pcap::Capture<dyn Activated>, bool) = match source {
+            Source::File(path) => {
+                let capture = pcap::Capture::from_file(path)
+                    .map_err(|error| CaptureError::File(label.clone(), reason(error, &label)))?;
+                (capture.into(), false)
+            }
+            Source::Interface(name) => {
+                let capture = pcap::Capture::from_device(name.as_str())
+                    .and_then(|capture| {
+                        capture
+                            .promisc(true)
+                            .timeout(READ_TIMEOUT_MS)
+                            .immediate_mode(true)
+                            .open()
+                    })
+                    .map_err(|error| interface_error(&label, error))?;
+                (capture.into(), true)
+            }
+        };
+        let link = link(handle.get_datalink()).map_err(|reason| {
+            if interface {
+                CaptureError::Interface(label.clone(), reason)
+            } else {
+                CaptureError::File(label.clone(), reason)
+            }
+        })?;
+        Ok(Self {
+            handle,
+            link,
+            label,
+            interface,
+            dropped: 0,
+        })
+    }
+
+    pub fn link(&self) -> Link {
+        self.link
+    }
+
+    /// Reads the next frame, waiting on an interface for at most its read
+    /// timeout.
+    pub fn read(&mut self) -> Result<Read<'_>, CaptureError> {
+        match self.handle.next_packet() {
+            Ok(packet) => Ok(Read::Frame {
+                at: timestamp(packet.header),
+                data: packet.data,
+            }),
+            Err(pcap::Error::TimeoutExpired) => Ok(Read::Quiet),
+            Err(pcap::Error::NoMorePackets) => Ok(Read::End),
+            Err(error) if self.interface => Err(interface_error(&self.label, error)),
+            Err(error) => Err(CaptureError::File(
+                self.label.clone(),
+                reason(error, &self.label),
+            )),
+        }
+    }
+
+    /// How many packets libpcap dropped since the last call, because maek
+    /// read too slowly or the interface lost them. A file drops none.
+    pub fn dropped(&mut self) -> u64 {
+        if !self.interface {
+            return 0;
+        }
+        let Ok(stats) = self.handle.stats() else {
+            return 0;
+        };
+        let total = u64::from(stats.dropped) + u64::from(stats.if_dropped);
+        let new = total.saturating_sub(self.dropped);
+        self.dropped = total;
+        new
+    }
+}
+
 /// Reads `source` and writes what it holds as maek config. A file is read
 /// to its end, or for its first `limit` of capture time. An interface is
 /// captured for `limit`, 30 s if none is given.
 pub fn report(source: &Source, limit: Option<Duration>) -> Result<String, CaptureError> {
-    let label = source.label();
+    let mut capture = Capture::open(source)?;
+    let mut discovery = Discovery::new(capture.link());
     match source {
-        Source::File(path) => {
-            let fail = |reason: String| CaptureError::File(label.clone(), reason);
-            let mut capture =
-                Capture::from_file(path).map_err(|error| fail(reason(error, &label)))?;
-            let mut discovery = Discovery::new(link(capture.get_datalink()).map_err(fail)?);
+        Source::File(_) => {
             let mut first = None;
             loop {
-                let packet = match capture.next_packet() {
-                    Ok(packet) => packet,
-                    Err(pcap::Error::NoMorePackets) => break,
-                    Err(error) => return Err(fail(reason(error, &label))),
+                let (at, data) = match capture.read()? {
+                    Read::Frame { at, data } => (at, data),
+                    Read::Quiet => continue,
+                    Read::End => break,
                 };
-                let at = timestamp(packet.header);
                 let first = *first.get_or_insert(at);
                 if limit.is_some_and(|limit| at.saturating_sub(first) > limit) {
                     break;
                 }
-                discovery.push(at, packet.data);
+                discovery.push(at, data);
             }
             let findings = discovery.findings();
             Ok(render(source, findings.span, &findings))
         }
-        Source::Interface(name) => {
-            let mut capture = Capture::from_device(name.as_str())
-                .and_then(|capture| {
-                    capture
-                        .promisc(true)
-                        .timeout(READ_TIMEOUT_MS)
-                        .immediate_mode(true)
-                        .open()
-                })
-                .map_err(|error| interface_error(&label, error))?;
-            let link = link(capture.get_datalink())
-                .map_err(|reason| CaptureError::Interface(label.clone(), reason))?;
-            let mut discovery = Discovery::new(link);
+        Source::Interface(_) => {
             let limit = limit.unwrap_or(DEFAULT_LISTEN);
             let started = Instant::now();
             while started.elapsed() < limit {
-                match capture.next_packet() {
-                    Ok(packet) => discovery.push(timestamp(packet.header), packet.data),
-                    Err(pcap::Error::TimeoutExpired) => {}
-                    Err(error) => return Err(interface_error(&label, error)),
+                if let Read::Frame { at, data } = capture.read()? {
+                    discovery.push(at, data);
                 }
             }
             Ok(render(source, started.elapsed(), &discovery.findings()))
@@ -218,6 +300,28 @@ mod tests {
                  # no streams found in {label}\n"
             )
         );
+    }
+
+    #[test]
+    fn a_capture_file_yields_its_frames_with_their_times_then_ends() {
+        let frames = [multicast_rtp(7), multicast_rtp(8)];
+        let path = pcap_file(
+            "frames",
+            &[(1_764_300_000, &frames[0]), (1_764_300_002, &frames[1])],
+        );
+        let mut capture = Capture::open(&Source::File(path.clone())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(capture.link(), Link::Ethernet);
+        for (seconds, frame) in [(1_764_300_000, &frames[0]), (1_764_300_002, &frames[1])] {
+            let read = capture.read().unwrap();
+            let expected = Read::Frame {
+                at: Duration::from_secs(seconds),
+                data: frame,
+            };
+            assert_eq!(read, expected);
+        }
+        assert_eq!(capture.read().unwrap(), Read::End);
+        assert_eq!(capture.dropped(), 0);
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //! the time it was captured and never touch a socket, file or clock, so tests
 //! feed them frames they build. [`render`] writes Discovery's [`Findings`] as
 //! maek config, and the Tap yields an observation per stream for each window
-//! of capture time. With the `pcap` feature, [`report`] reads a capture file
-//! or an interface through libpcap and runs Discovery over it.
+//! of capture time. With the `pcap` feature, [`Capture`] reads frames from a
+//! capture file or an interface through libpcap, and [`report`] runs
+//! Discovery over them.
 
 mod discovery;
 #[cfg(feature = "pcap")]
@@ -25,7 +26,7 @@ pub use discovery::{
     Carrier, Discovery, Findings, Group, MulticastStream, Rate, RtpFlow, RtspStream,
 };
 #[cfg(feature = "pcap")]
-pub use read::{CaptureError, report};
+pub use read::{Capture, CaptureError, Read, report};
 pub use report::{Source, render};
 pub use tap::{Tap, Window};
 pub use wire::Link;
