@@ -1153,6 +1153,23 @@ fn p_pauses_the_selected_stream_until_p_resumes_it() {
 }
 
 #[test]
+fn a_resumed_stream_shows_no_values_until_it_is_observed_again() {
+    let mut tui = Tui::cameras();
+    tui.observe("dock", sample(1200.0, 0.4, Some(25.0)), noon());
+    let _ = tui.type_keys("jpp");
+
+    let screen = tui.screen(noon());
+    assert!(line(&screen, "dock").contains("? unknown"));
+    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 5)] {
+        assert_eq!(column(&screen, title, width)[1], "—", "{title}");
+    }
+
+    tui.observe("dock", sample(900.0, 0.0, Some(30.0)), noon());
+    let screen = tui.screen(noon());
+    assert_eq!(column(&screen, "BITRATE", 10)[1], "900 kbps");
+}
+
+#[test]
 fn health_sort_lists_paused_streams_after_healthy_ones() {
     let mut tui = Tui::new(&[
         ("attic", "rtsp://cam-a/live"),
