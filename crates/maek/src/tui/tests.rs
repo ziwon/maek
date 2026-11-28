@@ -33,12 +33,14 @@ fn measured(bitrate_kbps: f64, loss_pct: f64) -> Observation {
     sample(bitrate_kbps, loss_pct, Some(30.0))
 }
 
-/// A TUI on a monitor, driven by observations and keys, drawn to a test
-/// terminal.
+/// A TUI on a monitor and a simulated source, driven by observations and
+/// keys, drawn to a test terminal. Keys are pressed at [`noon`].
 struct Tui {
     monitor: Monitor,
+    source: Source,
     ui: Ui,
     zone: TimeZone,
+    width: u16,
 }
 
 impl Tui {
@@ -51,11 +53,32 @@ impl Tui {
     }
 
     fn with(specs: impl IntoIterator<Item = StreamSpec>) -> Self {
+        let monitor = Monitor::new(specs, Thresholds::default());
+        let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         Self {
-            monitor: Monitor::new(specs, Thresholds::default()),
+            source: Source::demo(&specs, Duration::ZERO),
+            monitor,
             ui: Ui::default(),
             zone: SEOUL,
+            width: 120,
         }
+    }
+
+    /// Records one observation from the source for each stream it simulates,
+    /// as the event loop does, and returns the ids it simulates, sorted.
+    fn tick(&mut self, at: SystemTime) -> Vec<String> {
+        let mut simulated = Vec::new();
+        for (id, observation) in self.source.drain() {
+            observe(&mut self.monitor, &mut self.ui, &id, observation, at);
+            simulated.push(id.to_string());
+        }
+        simulated.sort();
+        simulated
+    }
+
+    fn key(&mut self, key: KeyEvent) -> ControlFlow<()> {
+        self.ui
+            .handle(key, &mut self.monitor, &mut self.source, noon())
     }
 
     fn cameras() -> Self {
@@ -79,9 +102,7 @@ impl Tui {
 
     fn press(&mut self, codes: impl IntoIterator<Item = KeyCode>) -> ControlFlow<()> {
         for code in codes {
-            let flow = self
-                .ui
-                .handle(KeyEvent::new(code, KeyModifiers::NONE), &self.monitor);
+            let flow = self.key(KeyEvent::new(code, KeyModifiers::NONE));
             if flow.is_break() {
                 return flow;
             }
@@ -94,7 +115,7 @@ impl Tui {
     }
 
     fn buffer(&self, now: SystemTime) -> Buffer {
-        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(self.width, 24)).unwrap();
         terminal
             .draw(|frame| draw(frame, &self.monitor, &self.ui, now, &self.zone))
             .unwrap();
@@ -318,10 +339,7 @@ fn esc_quits_only_from_streams_and_q_or_ctrl_c_always_quit() {
             tui.press([KeyCode::Char('q')]).is_break(),
             "q in view {view}"
         );
-        assert!(
-            tui.ui.handle(ctrl_c, &tui.monitor).is_break(),
-            "C-c in {view}"
-        );
+        assert!(tui.key(ctrl_c).is_break(), "C-c in {view}");
         let esc = tui.press([KeyCode::Esc]);
         assert_eq!(esc.is_break(), view == '1', "esc in view {view}");
     }
@@ -334,7 +352,7 @@ fn help_line_lists_the_keys_of_the_current_view() {
     for (key, help) in [
         (
             '1',
-            " q quit   ↑/↓ select   enter detail   s sort   tab/1-3 view",
+            " q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-3 view",
         ),
         ('2', " q quit   ↑/↓ stream   esc back   tab/1-3 view"),
         ('3', " q quit   ↑/↓ scroll   esc back   tab/1-3 view"),
@@ -792,4 +810,326 @@ fn detail_names_a_url_named_stream_once() {
     let _ = tui.type_keys("2");
     let title = tui.screen(noon())[2].clone();
     assert_eq!(title.matches("rtp://239.1.1.1:5004").count(), 1, "{title}");
+}
+
+/// The bottom line: the help line, or the prompt in its place.
+fn bottom(tui: &Tui) -> String {
+    tui.screen(noon()).last().unwrap().trim_end().to_owned()
+}
+
+const ADD_HINT: &str = "   enter add   esc cancel";
+
+#[test]
+fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("a");
+    assert_eq!(bottom(&tui), format!(" add stream: {ADD_HINT}"));
+    assert!(
+        tui.type_keys("rtp://239.1.1.9:5004 studio quad")
+            .is_continue()
+    );
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: rtp://239.1.1.9:5004 studio quad{ADD_HINT}")
+    );
+
+    let _ = tui.press([KeyCode::Enter]);
+    let screen = tui.screen(noon());
+    assert!(screen[0].contains("4 streams"), "{}", screen[0]);
+    assert!(bottom(&tui).starts_with(" q quit"));
+    assert_eq!(
+        column(&screen, "NAME", 18),
+        ["lobby", "dock", "garage", "studio quad"]
+    );
+    assert_eq!(column(&screen, "FOR", 8), ["—", "—", "—", "0s"]);
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1
+            && selected[0].contains("? unknown")
+            && selected[0].contains("studio quad")
+            && selected[0].contains("rtp://239.1.1.9"),
+        "{selected:?}"
+    );
+
+    assert!(
+        tui.tick(noon())
+            .contains(&"rtp://239.1.1.9:5004".to_owned())
+    );
+    assert!(line(&tui.screen(noon()), "studio quad").contains("● healthy"));
+}
+
+#[test]
+fn esc_or_enter_on_an_empty_line_closes_the_add_line_without_adding() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("artp://239.1.1.9:5004");
+    assert!(tui.press([KeyCode::Esc]).is_continue());
+    assert!(tui.screen(noon())[0].contains("3 streams"));
+    assert!(bottom(&tui).starts_with(" q quit"));
+    assert_eq!(tui.tick(noon()).len(), 3);
+
+    let _ = tui.type_keys("a");
+    assert_eq!(bottom(&tui), format!(" add stream: {ADD_HINT}"));
+    let _ = tui.type_keys("  ");
+    let _ = tui.press([KeyCode::Enter]);
+    assert!(bottom(&tui).starts_with(" q quit"));
+    assert!(tui.screen(noon())[0].contains("3 streams"));
+}
+
+#[test]
+fn the_add_line_takes_every_key_but_ctrl_c() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("a");
+    assert!(tui.type_keys("q123sjkadpy").is_continue());
+    let _ = tui.press([
+        KeyCode::Backspace,
+        KeyCode::Backspace,
+        KeyCode::Tab,
+        KeyCode::Down,
+    ]);
+    assert_eq!(bottom(&tui), format!(" add stream: q123sjkad{ADD_HINT}"));
+    assert!(tui.screen(noon())[1].contains("sorted by config order"));
+
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(tui.key(ctrl_c).is_break());
+}
+
+#[test]
+fn the_add_line_hides_the_password_while_it_is_typed() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("a");
+    let input = "rtsp://admin:hunter2@cam-9/live yard";
+    let password = 13..20;
+    for (at, c) in input.char_indices() {
+        let _ = tui.type_keys(&c.to_string());
+        let shown: String = input[..=at]
+            .char_indices()
+            .map(|(i, c)| if password.contains(&i) { '•' } else { c })
+            .collect();
+        assert_eq!(bottom(&tui), format!(" add stream: {shown}{ADD_HINT}"));
+    }
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: rtsp://admin:•••••••@cam-9/live yard{ADD_HINT}")
+    );
+
+    let _ = tui.press([KeyCode::Enter]);
+    assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
+    for view in ['1', '2', '3'] {
+        let _ = tui.type_keys(&view.to_string());
+        let screen = tui.screen(noon()).concat();
+        assert!(!screen.contains("hunter2"), "view {view}: {screen}");
+    }
+}
+
+#[test]
+fn the_add_line_shows_a_port_once_it_cannot_be_a_password() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("artsp://cam-9:8554");
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: rtsp://cam-9:••••{ADD_HINT}")
+    );
+    let _ = tui.type_keys("/live");
+    assert_eq!(
+        bottom(&tui),
+        format!(" add stream: rtsp://cam-9:8554/live{ADD_HINT}")
+    );
+
+    for url in ["rtp://127.0.0.1:5004", "rtp://[ff02::1]:5004"] {
+        let _ = tui.press([KeyCode::Esc]);
+        let _ = tui.type_keys("a");
+        for (at, c) in url.char_indices() {
+            let _ = tui.type_keys(&c.to_string());
+            assert_eq!(
+                bottom(&tui),
+                format!(" add stream: {}{ADD_HINT}", &url[..=at])
+            );
+        }
+    }
+}
+
+#[test]
+fn the_add_line_says_why_a_stream_cannot_be_added() {
+    for (input, shown, error) in [
+        (
+            "cam-9/live",
+            "cam-9/live",
+            "invalid stream URL cam-9/live: URL must start with rtsp://, rtsps:// or rtp://",
+        ),
+        (
+            "rtsps://cam-9/live",
+            "rtsps://cam-9/live",
+            "rtsps://cam-9/live: rtsps:// (RTSP over TLS) is not supported yet",
+        ),
+        (
+            "rtp://localhost:5004",
+            "rtp://localhost:5004",
+            "rtp://localhost:5004: rtp:// needs the IP address to listen on, such as a multicast group or 0.0.0.0",
+        ),
+        (
+            "rtsp://viewer:pw@cam-2/live dock again",
+            "rtsp://viewer:••@cam-2/live dock again",
+            "rtsp://cam-2/live is already monitored",
+        ),
+    ] {
+        let mut tui = Tui::cameras();
+        tui.width = 140;
+        let _ = tui.type_keys("a");
+        let _ = tui.type_keys(input);
+        let _ = tui.press([KeyCode::Enter]);
+
+        let buffer = tui.buffer(noon());
+        let screen = lines(&buffer);
+        let last = screen.last().unwrap();
+        assert_eq!(last.trim_end(), format!(" add stream: {shown}   {error}"));
+        let x = last[..last.find(error).unwrap()].chars().count() as u16;
+        assert_eq!(buffer[(x, 23)].fg, Color::Red, "{error}");
+        assert!(screen[0].contains("3 streams"), "{input}: {}", screen[0]);
+        assert_eq!(tui.tick(noon()).len(), 3, "{input}");
+
+        let _ = tui.press([KeyCode::Backspace]);
+        let edited = &shown[..shown.len() - 1];
+        assert_eq!(bottom(&tui), format!(" add stream: {edited}{ADD_HINT}"));
+    }
+}
+
+#[test]
+fn d_asks_before_removing_the_selected_stream() {
+    let mut tui = Tui::cameras();
+    tui.tick(noon());
+    let _ = tui.type_keys("jd");
+    assert_eq!(bottom(&tui), " remove dock? y/n");
+    for answer in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Char('q')] {
+        assert!(tui.press([answer]).is_continue(), "{answer:?}");
+        assert!(bottom(&tui).starts_with(" q quit"), "{answer:?}");
+        assert!(tui.screen(noon())[0].contains("3 streams"), "{answer:?}");
+        let _ = tui.type_keys("d");
+    }
+
+    let _ = tui.type_keys("y");
+    let screen = tui.screen(noon());
+    assert!(screen[0].contains("2 streams"), "{}", screen[0]);
+    assert_eq!(column(&screen, "NAME", 18), ["lobby", "garage"]);
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("garage"),
+        "{selected:?}"
+    );
+    assert_eq!(tui.tick(noon()), ["rtsp://cam-1/live", "rtsp://cam-3/live"]);
+
+    let _ = tui.type_keys("3");
+    let events = rows(&tui.screen(noon()), "TIME");
+    assert!(
+        events
+            .iter()
+            .any(|row| row.starts_with("13:05:06 rtsp://cam-2/live unknown -> healthy ")),
+        "{events:#?}"
+    );
+}
+
+#[test]
+fn removing_the_last_listed_stream_selects_the_one_above() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("jjdy");
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("dock"),
+        "{selected:?}"
+    );
+
+    let _ = tui.type_keys("dydy");
+    assert!(tui.screen(noon())[0].contains("0 streams"));
+    assert!(tui.type_keys("dpjk").is_continue());
+    assert!(bottom(&tui).starts_with(" q quit"));
+    let _ = tui.type_keys("2");
+    assert!(tui.screen(noon())[0].contains("0 streams"));
+}
+
+#[test]
+fn p_pauses_the_selected_stream_until_p_resumes_it() {
+    let mut tui = Tui::cameras();
+    tui.tick(noon() - Duration::from_secs(90));
+    let _ = tui.type_keys("jp");
+
+    let later = noon() + Duration::from_secs(75);
+    let buffer = tui.buffer(later);
+    let screen = lines(&buffer);
+    assert!(
+        screen[0].contains("2 ● healthy") && screen[0].contains("1 ⏸ paused"),
+        "{}",
+        screen[0]
+    );
+    assert!(line(&screen, "dock").contains("⏸ paused"));
+    assert_eq!(column(&screen, "FOR", 8), ["2m", "1m", "2m"]);
+    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 5)] {
+        assert_eq!(column(&screen, title, width)[1], "—", "{title}");
+    }
+    assert_eq!(column(&screen, "INFO", 20)[1], "rtsp://cam-2/live");
+    let name_x = screen[2].find("NAME").unwrap() as u16;
+    let y = screen.iter().position(|l| l.contains("dock")).unwrap() as u16;
+    assert_eq!(buffer[(name_x, y)].fg, Color::DarkGray);
+    assert_eq!(buffer[(name_x, y - 1)].fg, Color::Reset);
+
+    assert_eq!(tui.tick(noon()), ["rtsp://cam-1/live", "rtsp://cam-3/live"]);
+    tui.observe(
+        "dock",
+        Observation::Unreachable(Unreachable::Timeout),
+        noon(),
+    );
+    let _ = tui.type_keys("2");
+    let screen = tui.screen(later);
+    assert_eq!(screen[3].trim_end(), " ⏸ paused   for 1m");
+    assert!(screen[2].trim_end().ends_with("last 1 observations"));
+
+    let _ = tui.type_keys("1p");
+    assert!(line(&tui.screen(noon()), "dock").contains("? unknown"));
+    assert_eq!(tui.tick(noon()).len(), 3);
+    assert!(line(&tui.screen(noon()), "dock").contains("● healthy"));
+
+    let _ = tui.type_keys("3");
+    let events = rows(&tui.screen(noon()), "TIME");
+    assert!(
+        events[0].starts_with("13:05:06 dock unknown -> healthy "),
+        "{events:#?}"
+    );
+    assert_eq!(
+        events[1..3],
+        [
+            "13:05:06 dock paused -> unknown operator",
+            "13:05:06 dock healthy -> paused operator",
+        ]
+    );
+}
+
+#[test]
+fn health_sort_lists_paused_streams_after_healthy_ones() {
+    let mut tui = Tui::new(&[
+        ("attic", "rtsp://cam-a/live"),
+        ("yard", "rtsp://cam-y/live"),
+        ("basement", "rtsp://cam-b/live"),
+    ]);
+    tui.observe("attic", measured(4000.0, 0.1), noon());
+    tui.observe("yard", measured(4000.0, 0.1), noon());
+    tui.observe(
+        "basement",
+        Observation::Unreachable(Unreachable::Timeout),
+        noon(),
+    );
+    let _ = tui.type_keys("ps");
+    assert_eq!(
+        column(&tui.screen(noon()), "NAME", 18),
+        ["basement", "yard", "attic"]
+    );
+}
+
+#[test]
+fn add_remove_and_pause_belong_to_the_streams_view() {
+    for view in ['2', '3'] {
+        let mut tui = Tui::cameras();
+        let _ = tui.type_keys(&format!("{view}adp"));
+        let screen = tui.screen(noon());
+        assert!(screen[0].contains("3 streams"), "{}", screen[0]);
+        assert!(!screen[0].contains("paused"), "{}", screen[0]);
+        assert!(bottom(&tui).starts_with(" q quit"), "view {view}");
+    }
 }

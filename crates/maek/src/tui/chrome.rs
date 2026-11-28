@@ -11,12 +11,13 @@ use ratatui::text::{Line, Span};
 
 use super::{VIEWS, View};
 
-const HEALTH_ORDER: [Health; 5] = [
+const HEALTH_ORDER: [Health; 6] = [
     Health::Healthy,
     Health::Degraded,
     Health::Unmeasured,
     Health::Down,
     Health::Unknown,
+    Health::Paused,
 ];
 
 pub fn label(health: Health) -> &'static str {
@@ -84,7 +85,9 @@ pub fn tabs(active: View) -> Line<'static> {
 
 pub fn help(view: View) -> Line<'static> {
     let keys = match view {
-        View::Streams => "q quit   ↑/↓ select   enter detail   s sort   tab/1-3 view",
+        View::Streams => {
+            "q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-3 view"
+        }
         View::Detail => "q quit   ↑/↓ stream   esc back   tab/1-3 view",
         View::Events => "q quit   ↑/↓ scroll   esc back   tab/1-3 view",
     };
@@ -113,9 +116,15 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
     }
 }
 
-/// Why the stream's latest observation has no measurement, if it has none.
+/// The observation that describes the stream now. A paused stream has none,
+/// because nothing measures it.
+fn current(stream: &StreamState) -> Option<&Observation> {
+    stream.latest().filter(|_| stream.health != Health::Paused)
+}
+
+/// Why the stream's current observation has no measurement, if it has none.
 pub fn reason(stream: &StreamState) -> Option<String> {
-    match stream.latest()? {
+    match current(stream)? {
         Observation::Measured(_) => None,
         Observation::Unmeasured(reason) => Some(reason.to_string()),
         Observation::Unreachable(reason) => Some(reason.to_string()),
@@ -164,7 +173,7 @@ impl Metric {
     }
 
     pub fn latest(&self, stream: &StreamState) -> Option<f64> {
-        stream.latest().and_then(|observation| self.of(observation))
+        current(stream).and_then(|observation| self.of(observation))
     }
 
     pub fn show(&self, value: Option<f64>) -> String {

@@ -4,6 +4,7 @@
 mod chrome;
 mod detail;
 mod events;
+mod prompt;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 use jiff::tz::TimeZone;
+use maek_core::health::Health;
 use maek_core::model::{Observation, StreamId};
 use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -20,7 +22,8 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::POLL_PERIOD;
-use crate::source::Source;
+use crate::source::{self, Source};
+use prompt::Prompt;
 use streams::SortKey;
 
 /// Runs the TUI until the user quits.
@@ -51,7 +54,11 @@ fn event_loop(
         let Event::Key(key) = event::read()? else {
             continue;
         };
-        if key.kind == KeyEventKind::Press && ui.handle(key, monitor).is_break() {
+        if key.kind == KeyEventKind::Press
+            && ui
+                .handle(key, monitor, &mut source, SystemTime::now())
+                .is_break()
+        {
             return Ok(());
         }
     }
@@ -105,15 +112,27 @@ struct Ui {
     /// How many of the newest changes are scrolled off the top of the events
     /// view.
     events_scroll: usize,
+    prompt: Option<Prompt>,
 }
 
 impl Ui {
-    fn handle(&mut self, key: KeyEvent, monitor: &Monitor) -> ControlFlow<()> {
+    fn handle(
+        &mut self,
+        key: KeyEvent,
+        monitor: &mut Monitor,
+        source: &mut Source,
+        now: SystemTime,
+    ) -> ControlFlow<()> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return ControlFlow::Break(());
+        }
+        if let Some(prompt) = self.prompt.take() {
+            self.prompt = self.answer(prompt, key, monitor, source, now);
+            return ControlFlow::Continue(());
+        }
+        let selected = monitor.streams().get(self.selected);
         match key.code {
             KeyCode::Char('q') => return ControlFlow::Break(()),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return ControlFlow::Break(());
-            }
             KeyCode::Esc if self.view == View::Streams => return ControlFlow::Break(()),
             KeyCode::Esc => self.view = View::Streams,
             KeyCode::Char(digit @ '1'..='3') => self.show(VIEWS[digit as usize - '1' as usize]),
@@ -121,11 +140,80 @@ impl Ui {
             KeyCode::BackTab => self.show(cycle(&VIEWS, self.view, VIEWS.len() - 1)),
             KeyCode::Enter if self.view == View::Streams => self.view = View::Detail,
             KeyCode::Char('s') if self.view == View::Streams => self.sort = self.sort.next(),
+            KeyCode::Char('a') if self.view == View::Streams => self.prompt = Some(Prompt::add()),
+            KeyCode::Char('d') if self.view == View::Streams && selected.is_some() => {
+                self.prompt = Some(Prompt::Remove);
+            }
+            KeyCode::Char('p') if self.view == View::Streams => {
+                if let Some(stream) = selected {
+                    let id = stream.spec.id.clone();
+                    if stream.health == Health::Paused {
+                        source::resume_stream(monitor, source, &id, now);
+                    } else {
+                        source::pause_stream(monitor, source, &id, now);
+                    }
+                }
+            }
             KeyCode::Down | KeyCode::Char('j') => self.step(monitor, true),
             KeyCode::Up | KeyCode::Char('k') => self.step(monitor, false),
             _ => {}
         }
         ControlFlow::Continue(())
+    }
+
+    /// What the prompt becomes after `key`, or `None` once it is answered.
+    fn answer(
+        &mut self,
+        prompt: Prompt,
+        key: KeyEvent,
+        monitor: &mut Monitor,
+        source: &mut Source,
+        now: SystemTime,
+    ) -> Option<Prompt> {
+        let typed = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match (prompt, key.code) {
+            (Prompt::Remove, KeyCode::Char('y')) => {
+                self.remove(monitor, source);
+                None
+            }
+            (Prompt::Remove, _) | (Prompt::Add { .. }, KeyCode::Esc) => None,
+            (Prompt::Add { input, .. }, KeyCode::Enter) if input.trim().is_empty() => None,
+            (Prompt::Add { input, .. }, KeyCode::Enter) => {
+                match source::add_stream(monitor, source, prompt::spec(&input), now) {
+                    Ok(()) => {
+                        self.selected = monitor.streams().len() - 1;
+                        None
+                    }
+                    Err(error) => Some(Prompt::Add {
+                        input,
+                        error: Some(format!("{error:#}")),
+                    }),
+                }
+            }
+            (Prompt::Add { mut input, .. }, KeyCode::Backspace) => {
+                input.pop();
+                Some(Prompt::Add { input, error: None })
+            }
+            (Prompt::Add { mut input, .. }, KeyCode::Char(c)) if typed => {
+                input.push(c);
+                Some(Prompt::Add { input, error: None })
+            }
+            (prompt, _) => Some(prompt),
+        }
+    }
+
+    /// Removes the selected stream and selects the one listed in its place.
+    fn remove(&mut self, monitor: &mut Monitor, source: &mut Source) {
+        let order = streams::order(monitor.streams(), self.sort);
+        let Some(row) = order.iter().position(|&index| index == self.selected) else {
+            return;
+        };
+        let id = monitor.streams()[self.selected].spec.id.clone();
+        source::remove_stream(monitor, source, &id);
+        let order = streams::order(monitor.streams(), self.sort);
+        self.selected = order.get(row).or(order.last()).copied().unwrap_or(0);
     }
 
     /// Selecting the events view shows the newest change first.
@@ -200,5 +288,10 @@ fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &T
             events::render(frame, body, monitor, ui.events_scroll, now, zone);
         }
     }
-    frame.render_widget(chrome::help(ui.view), help_area);
+    match &ui.prompt {
+        Some(asking) => {
+            prompt::render(frame, help_area, asking, monitor.streams().get(ui.selected))
+        }
+        None => frame.render_widget(chrome::help(ui.view), help_area),
+    }
 }

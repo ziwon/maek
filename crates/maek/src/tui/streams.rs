@@ -49,17 +49,18 @@ impl SortKey {
     }
 }
 
-const WORST_FIRST: [Health; 5] = [
+const WORST_FIRST: [Health; 6] = [
     Health::Down,
     Health::Unmeasured,
     Health::Degraded,
     Health::Unknown,
     Health::Healthy,
+    Health::Paused,
 ];
 
 /// Indices into `streams` in the order the view lists them. Health sorts
-/// worst first, then by name. Loss and bitrate sort largest first, with
-/// streams that have no current measurement last.
+/// worst first and paused last, then by name. Loss and bitrate sort largest
+/// first, with streams that have no current measurement last.
 pub fn order(streams: &[StreamState], sort: SortKey) -> Vec<usize> {
     let mut order: Vec<usize> = (0..streams.len()).collect();
     let rank = |stream: &StreamState| WORST_FIRST.iter().position(|&h| h == stream.health);
@@ -122,6 +123,10 @@ fn row(stream: &StreamState, now: SystemTime) -> Row<'static> {
     let health_style = Style::new().fg(chrome::color(stream.health));
     let info = chrome::reason(stream).unwrap_or_else(|| stream.spec.id.to_string());
     let measured = |metric: &Metric| Cell::new(metric.show(metric.latest(stream)));
+    let row_style = match stream.health {
+        Health::Paused => health_style,
+        _ => Style::new(),
+    };
     Row::new([
         Cell::new(chrome::label(stream.health)).style(health_style),
         Cell::new(stream.spec.name.clone()),
@@ -133,6 +138,7 @@ fn row(stream: &StreamState, now: SystemTime) -> Row<'static> {
         Cell::new(trend(stream)).style(health_style),
         Cell::new(info).style(Style::new().fg(Color::DarkGray)),
     ])
+    .style(row_style)
 }
 
 const TREND_WIDTH: usize = 20;
