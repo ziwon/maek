@@ -6,7 +6,7 @@ use std::env;
 use std::io::{self, Write as _};
 use std::iter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -83,6 +83,15 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// The answer, once it has arrived.
+    pub fn try_take(&self) -> Option<Answer> {
+        match self.answer.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(self.stopped())),
+        }
+    }
+
     pub fn wait(self) -> Answer {
         self.answer.recv().unwrap_or_else(|_| Err(self.stopped()))
     }

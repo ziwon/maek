@@ -84,13 +84,13 @@ pub fn render(
     frame.render_widget(table, area);
 }
 
-fn local_date(at: SystemTime, zone: &TimeZone) -> Option<Date> {
+pub fn local_date(at: SystemTime, zone: &TimeZone) -> Option<Date> {
     let stamp = Timestamp::try_from(at).ok()?;
     Some(stamp.to_zoned_datetime(zone.clone()).date())
 }
 
 /// `HH:MM:SS`, with the date in front when `at` is not on `today`.
-fn clock(at: SystemTime, zone: &TimeZone, today: Option<Date>) -> String {
+pub fn clock(at: SystemTime, zone: &TimeZone, today: Option<Date>) -> String {
     let Ok(stamp) = Timestamp::try_from(at) else {
         return "?".into();
     };

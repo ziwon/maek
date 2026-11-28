@@ -97,6 +97,35 @@ impl Tui {
         reply.recv().unwrap().status()
     }
 
+    /// Records the monitor's changes in an in-memory history whose session
+    /// starts at `start`, as `--demo` does.
+    fn record_history(&mut self, start: SystemTime) {
+        self.history = HistoryWriter::start(Target::Memory, start);
+    }
+
+    /// One pass of the event loop's history work at `at`: it sends the
+    /// changes to the history, then takes the History view's answer or asks
+    /// for a new one.
+    fn history_tick(&mut self, at: SystemTime) {
+        self.history.feed(&self.monitor, at);
+        let open = self.ui.view == View::History;
+        self.ui.past.tick(open, &self.history, at);
+    }
+
+    /// Ticks at `at` until the History view shows a new read, and returns the
+    /// screen.
+    fn history_read(&mut self, at: SystemTime) -> Vec<String> {
+        let before = self.ui.past.as_of();
+        let started = std::time::Instant::now();
+        self.history_tick(at);
+        while self.ui.past.as_of() == before {
+            assert!(started.elapsed() < Duration::from_secs(5), "no read");
+            std::thread::sleep(Duration::from_millis(5));
+            self.history_tick(at);
+        }
+        self.screen(at)
+    }
+
     /// Records one observation from the source for each stream it simulates,
     /// as the event loop does, and returns the ids it simulates, sorted.
     fn tick(&mut self, at: SystemTime) -> Vec<String> {
@@ -278,7 +307,7 @@ fn no_view_shows_credentials() {
     let mut tui = Tui::cameras();
     tui.observe("lobby", measured(4000.0, 0.1), noon());
     tui.observe("lobby", measured(4000.0, 3.0), noon());
-    for view in ['1', '2', '3'] {
+    for view in ['1', '2', '3', '4'] {
         let _ = tui.press([KeyCode::Char(view)]);
         let screen = tui.screen(noon()).concat();
         assert!(!screen.contains("hunter2"), "view {view}: {screen}");
@@ -313,15 +342,20 @@ fn trend_shows_only_the_most_recent_observations() {
 #[test]
 fn tab_line_names_every_view_and_marks_the_active_one_in_color() {
     let mut tui = Tui::cameras();
-    for (key, active) in [('1', "1 Streams"), ('2', "2 Detail"), ('3', "3 Events")] {
+    for (key, active) in [
+        ('1', "1 Streams"),
+        ('2', "2 Detail"),
+        ('3', "3 Events"),
+        ('4', "4 History"),
+    ] {
         let _ = tui.press([KeyCode::Char(key)]);
         let buffer = tui.buffer(noon());
         let tabs = &lines(&buffer)[1];
         assert!(
-            tabs.starts_with(" 1 Streams   2 Detail   3 Events "),
+            tabs.starts_with(" 1 Streams   2 Detail   3 Events   4 History "),
             "{tabs}"
         );
-        for title in ["1 Streams", "2 Detail", "3 Events"] {
+        for title in ["1 Streams", "2 Detail", "3 Events", "4 History"] {
             let cell = &buffer[(tabs.find(title).unwrap() as u16, 1)];
             assert_eq!(cell.bg == Color::Cyan, title == active, "{title} in {tabs}");
             assert!(!cell.modifier.contains(Modifier::REVERSED));
@@ -334,7 +368,7 @@ fn keys_switch_views() {
     let active = |tui: &Tui| {
         let buffer = tui.buffer(noon());
         let tabs = &lines(&buffer)[1];
-        ["Streams", "Detail", "Events"]
+        ["Streams", "Detail", "Events", "History"]
             .into_iter()
             .find(|title| buffer[(tabs.find(title).unwrap() as u16, 1)].bg == Color::Cyan)
             .unwrap()
@@ -345,9 +379,11 @@ fn keys_switch_views() {
         (KeyCode::Char('2'), "Detail"),
         (KeyCode::Char('3'), "Events"),
         (KeyCode::Char('1'), "Streams"),
+        (KeyCode::Char('4'), "History"),
+        (KeyCode::Tab, "Streams"),
         (KeyCode::Tab, "Detail"),
         (KeyCode::Tab, "Events"),
-        (KeyCode::Tab, "Streams"),
+        (KeyCode::Tab, "History"),
         (KeyCode::BackTab, "Events"),
         (KeyCode::BackTab, "Detail"),
         (KeyCode::Esc, "Streams"),
@@ -355,6 +391,9 @@ fn keys_switch_views() {
         (KeyCode::Enter, "Detail"),
         (KeyCode::Char('3'), "Events"),
         (KeyCode::Enter, "Events"),
+        (KeyCode::Esc, "Streams"),
+        (KeyCode::BackTab, "History"),
+        (KeyCode::Enter, "History"),
         (KeyCode::Esc, "Streams"),
     ] {
         assert!(tui.press([code]).is_continue(), "{code:?}");
@@ -365,7 +404,7 @@ fn keys_switch_views() {
 #[test]
 fn esc_quits_only_from_streams_and_q_or_ctrl_c_always_quit() {
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    for view in ['1', '2', '3'] {
+    for view in ['1', '2', '3', '4'] {
         let mut tui = Tui::cameras();
         let _ = tui.press([KeyCode::Char(view)]);
         assert!(
@@ -385,10 +424,11 @@ fn help_line_lists_the_keys_of_the_current_view() {
     for (key, help) in [
         (
             '1',
-            " q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-3 view",
+            " q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-4 view",
         ),
-        ('2', " q quit   ↑/↓ stream   esc back   tab/1-3 view"),
-        ('3', " q quit   ↑/↓ scroll   esc back   tab/1-3 view"),
+        ('2', " q quit   ↑/↓ stream   esc back   tab/1-4 view"),
+        ('3', " q quit   ↑/↓ scroll   esc back   tab/1-4 view"),
+        ('4', " q quit   ↑/↓ select   esc back   tab/1-4 view"),
     ] {
         let _ = tui.press([KeyCode::Char(key)]);
         let screen = tui.screen(noon());
@@ -947,7 +987,7 @@ fn the_add_line_hides_the_password_while_it_is_typed() {
 
     let _ = tui.press([KeyCode::Enter]);
     assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
-    for view in ['1', '2', '3'] {
+    for view in ['1', '2', '3', '4'] {
         let _ = tui.type_keys(&view.to_string());
         let screen = tui.screen(noon()).concat();
         assert!(!screen.contains("hunter2"), "view {view}: {screen}");
@@ -978,7 +1018,7 @@ fn the_add_line_hides_the_password_of_a_malformed_url() {
     );
     let _ = tui.press([KeyCode::Enter]);
     assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
-    for view in ['1', '2', '3'] {
+    for view in ['1', '2', '3', '4'] {
         let _ = tui.type_keys(&view.to_string());
         let screen = tui.screen(noon()).concat();
         assert!(!screen.contains("pa/ss"), "view {view}: {screen}");
@@ -1272,7 +1312,7 @@ fn health_sort_lists_paused_streams_after_healthy_ones() {
 
 #[test]
 fn add_remove_and_pause_belong_to_the_streams_view() {
-    for view in ['2', '3'] {
+    for view in ['2', '3', '4'] {
         let mut tui = Tui::cameras();
         let _ = tui.type_keys(&format!("{view}adp"));
         let screen = tui.screen(noon());
@@ -1335,4 +1375,170 @@ fn an_api_pause_keeps_a_scrolled_events_view_in_place() {
         rows(&tui.screen(noon()), "TIME")[0],
         "13:05:06 dock unknown -> paused operator"
     );
+}
+
+fn before(seconds: u64) -> SystemTime {
+    noon() - Duration::from_secs(seconds)
+}
+
+fn after(seconds: u64) -> SystemTime {
+    noon() + Duration::from_secs(seconds)
+}
+
+/// The first word of each row under the header that starts with `NAME`.
+fn names(screen: &[String]) -> Vec<String> {
+    rows(screen, "NAME")
+        .iter()
+        .map(|row| row.split(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
+    let mut tui = Tui::cameras();
+    tui.record_history(before(60));
+    tui.observe("lobby", measured(4000.0, 0.1), before(59));
+    tui.observe(
+        "lobby",
+        Observation::Unreachable(Unreachable::Timeout),
+        before(50),
+    );
+    tui.observe("lobby", measured(4000.0, 0.1), before(35));
+    tui.observe(
+        "dock",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        before(40),
+    );
+    let _ = tui.type_keys("4");
+    tui.history_read(noon());
+
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert!(
+        screen[1].trim_end().ends_with("as of 13:05:06"),
+        "{}",
+        screen[1]
+    );
+    assert_eq!(
+        screen[2].split_whitespace().collect::<Vec<_>>().join(" "),
+        "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT"
+    );
+    assert_eq!(
+        rows(&screen, "NAME"),
+        [
+            "lobby 15s 1 15s 1 15s 1 13:04:16",
+            "dock 40s 1 40s 1 40s 1 13:04:26",
+            "garage 0s 0 0s 0 0s 0 —",
+        ]
+    );
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("lobby"),
+        "{selected:?}"
+    );
+    let color = |name: &str, text: &str| {
+        let y = screen.iter().position(|l| l.starts_with(name)).unwrap();
+        let x = screen[y][..screen[y].find(text).unwrap()].chars().count();
+        buffer[(x as u16, y as u16)].fg
+    };
+    assert_eq!(color("lobby", "15s"), Color::Reset);
+    assert_eq!(color("garage", "0s"), Color::DarkGray);
+
+    let _ = tui.type_keys("1sk4");
+    assert_eq!(names(&tui.screen(noon())), ["dock", "garage", "lobby"]);
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("garage"),
+        "{selected:?}"
+    );
+    let _ = tui.type_keys("k1");
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("dock"),
+        "{selected:?}"
+    );
+}
+
+#[test]
+fn history_view_shows_dashes_for_a_stream_it_has_not_read_yet() {
+    let mut tui = Tui::cameras();
+    tui.record_history(before(60));
+    let _ = tui.type_keys("4");
+    tui.history_read(noon());
+
+    let _ = tui.type_keys("1a");
+    let _ = tui.type_keys("rtp://239.1.1.9:5004 yard");
+    let _ = tui.press([KeyCode::Enter]);
+    let _ = tui.type_keys("4");
+    assert_eq!(rows(&tui.screen(noon()), "NAME")[3], "yard — — — — — — —");
+    assert_eq!(
+        rows(&tui.history_read(after(1)), "NAME")[3],
+        "yard 0s 0 0s 0 0s 0 —"
+    );
+}
+
+#[test]
+fn history_view_reads_when_opened_and_every_five_seconds_while_open() {
+    let mut tui = Tui::cameras();
+    tui.record_history(noon());
+    tui.observe("lobby", measured(4000.0, 0.1), noon());
+    let _ = tui.type_keys("4");
+    let lobby = |screen: Vec<String>| rows(&screen, "NAME")[0].clone();
+    assert_eq!(lobby(tui.history_read(noon())), "lobby 0s 0 0s 0 0s 0 —");
+
+    tui.observe(
+        "lobby",
+        Observation::Unreachable(Unreachable::Timeout),
+        after(1),
+    );
+    for _ in 0..10 {
+        tui.history_tick(after(4));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(tui.ui.past.as_of(), Some(noon()));
+    assert_eq!(
+        lobby(tui.history_read(after(5))),
+        "lobby 4s 1 4s 1 4s 1 13:05:07"
+    );
+
+    let _ = tui.type_keys("14");
+    assert_eq!(
+        lobby(tui.history_read(after(6))),
+        "lobby 5s 1 5s 1 5s 1 13:05:07"
+    );
+
+    let _ = tui.type_keys("1");
+    for _ in 0..10 {
+        tui.history_tick(after(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(tui.ui.past.as_of(), Some(after(6)));
+}
+
+#[test]
+fn history_view_says_how_to_turn_history_on_or_why_it_has_nothing() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("4");
+    tui.history_tick(noon());
+    assert_eq!(
+        tui.screen(noon())[2].trim_end(),
+        " history is off: start maek without --no-history or history = false to record it"
+    );
+
+    let mut tui = Tui::cameras();
+    tui.record_history(noon());
+    let _ = tui.type_keys("4");
+    assert_eq!(tui.screen(noon())[2].trim_end(), " reading the history…");
+
+    let mut tui = Tui::cameras();
+    tui.history = HistoryWriter::start(Target::File(None), noon());
+    let _ = tui.type_keys("4");
+    tui.history_tick(noon());
+    tui.history_tick(noon());
+    let buffer = tui.buffer(noon());
+    assert_eq!(
+        lines(&buffer)[2].trim_end(),
+        " history is off: neither XDG_STATE_HOME nor HOME is set"
+    );
+    assert_eq!(buffer[(1, 2)].fg, Color::Red);
 }

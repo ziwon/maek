@@ -4,6 +4,7 @@
 mod chrome;
 mod detail;
 mod events;
+mod history;
 mod prompt;
 mod streams;
 #[cfg(test)]
@@ -27,6 +28,7 @@ use crate::history::HistoryWriter;
 use crate::notify::{Alerts, Delivery};
 use crate::source::{self, Source};
 pub use chrome::health_duration;
+use history::Past;
 use prompt::Prompt;
 use streams::SortKey;
 
@@ -86,6 +88,7 @@ fn event_loop(
         history.feed(monitor, now);
         // The TUI has nowhere to show a failed delivery yet.
         alerts.update(monitor, now);
+        ui.past.tick(ui.view == View::History, history, now);
         terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
 
         if !event::poll(POLL_PERIOD)? {
@@ -150,10 +153,11 @@ enum View {
     Streams,
     Detail,
     Events,
+    History,
 }
 
 /// In tab order. A view's number key is its position here, plus one.
-const VIEWS: [View; 3] = [View::Streams, View::Detail, View::Events];
+const VIEWS: [View; 4] = [View::Streams, View::Detail, View::Events, View::History];
 
 impl View {
     fn title(self) -> &'static str {
@@ -161,6 +165,7 @@ impl View {
             Self::Streams => "Streams",
             Self::Detail => "Detail",
             Self::Events => "Events",
+            Self::History => "History",
         }
     }
 }
@@ -176,6 +181,7 @@ struct Ui {
     /// view.
     events_scroll: usize,
     prompt: Option<Prompt>,
+    past: Past,
 }
 
 impl Ui {
@@ -198,7 +204,7 @@ impl Ui {
             KeyCode::Char('q') => return ControlFlow::Break(()),
             KeyCode::Esc if self.view == View::Streams => return ControlFlow::Break(()),
             KeyCode::Esc => self.view = View::Streams,
-            KeyCode::Char(digit @ '1'..='3') => self.show(VIEWS[digit as usize - '1' as usize]),
+            KeyCode::Char(digit @ '1'..='4') => self.show(VIEWS[digit as usize - '1' as usize]),
             KeyCode::Tab => self.show(cycle(&VIEWS, self.view, 1)),
             KeyCode::BackTab => self.show(cycle(&VIEWS, self.view, VIEWS.len() - 1)),
             KeyCode::Enter if self.view == View::Streams => self.view = View::Detail,
@@ -298,10 +304,13 @@ impl Ui {
         self.selected = order.get(row).or(order.last()).copied().unwrap_or(0);
     }
 
-    /// Selecting the events view shows the newest change first.
+    /// Selecting the events view shows the newest change first, and
+    /// selecting the history view reads the history again.
     fn show(&mut self, view: View) {
-        if view == View::Events {
-            self.events_scroll = 0;
+        match view {
+            View::Events => self.events_scroll = 0,
+            View::History => self.past.refresh(),
+            View::Streams | View::Detail => {}
         }
         self.view = view;
     }
@@ -368,6 +377,14 @@ fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &T
                 frame.render_widget(note, tabs_area);
             }
             events::render(frame, body, monitor, ui.events_scroll, now, zone);
+        }
+        View::History => {
+            if let Some(at) = ui.past.as_of() {
+                let as_of = events::clock(at, zone, events::local_date(now, zone));
+                frame.render_widget(chrome::note(format!("as of {as_of}")), tabs_area);
+            }
+            let selection = (ui.selected, ui.sort);
+            history::render(frame, body, monitor, selection, &ui.past, now, zone);
         }
     }
     match &ui.prompt {

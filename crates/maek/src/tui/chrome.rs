@@ -86,10 +86,11 @@ pub fn tabs(active: View) -> Line<'static> {
 pub fn help(view: View) -> Line<'static> {
     let keys = match view {
         View::Streams => {
-            "q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-3 view"
+            "q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-4 view"
         }
-        View::Detail => "q quit   ↑/↓ stream   esc back   tab/1-3 view",
-        View::Events => "q quit   ↑/↓ scroll   esc back   tab/1-3 view",
+        View::Detail => "q quit   ↑/↓ stream   esc back   tab/1-4 view",
+        View::Events => "q quit   ↑/↓ scroll   esc back   tab/1-4 view",
+        View::History => "q quit   ↑/↓ select   esc back   tab/1-4 view",
     };
     Line::styled(format!(" {keys}"), Style::new().fg(Color::DarkGray))
 }
