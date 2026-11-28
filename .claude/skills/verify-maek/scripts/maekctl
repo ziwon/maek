@@ -29,6 +29,9 @@ usage: maekctl <command> [args]
                                       NAME=default writes the file maek reads with no arguments
   pcap NAME [--noise-only]            write scripts/make_pcap.py's capture to scratch/NAME.pcap,
                                       copy it to evidence, print its path
+  db LABEL [PATH]                     copy the history file (default: the one isolated maek
+                                      writes) to evidence/LABEL.sqlite3 and print its rows to
+                                      evidence/LABEL.rows.txt; with no file, list the state dir
   cli LABEL [--lines N] [--secs S] -- MAEK_ARGS...
                                       run `maek MAEK_ARGS` isolated; keep the first N stdout lines
                                       (default all) and stop it after S seconds (default 15);
@@ -200,6 +203,32 @@ cmd_pcap() {
   python3 -I "$SCRIPTS/make_pcap.py" "$@" "$path" >&2
   cp "$path" "$EV/$name.pcap"
   echo "$path"
+}
+
+cmd_db() {
+  load_run
+  local label="${1:?usage: maekctl db LABEL [PATH]}"
+  local path="${2:-$SCR/state/maek/history.sqlite3}"
+  if [[ ! -e "$path" ]]; then
+    {
+      echo "no history file at $path"
+      echo "state dir holds: $(cd "$SCR/state" && find . -mindepth 1 | sort | tr '\n' ' ')"
+    } | tee "$EV/$label.rows.txt"
+    return 0
+  fi
+  # The backup API copies a consistent snapshot even while maek writes.
+  python3 -I - "$path" "$EV/$label.sqlite3" <<'PY' | tee "$EV/$label.rows.txt"
+import sqlite3, sys
+source = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+copy = sqlite3.connect(sys.argv[2])
+source.backup(copy)
+print(f"-- {sys.argv[1]} (user_version {copy.execute('PRAGMA user_version').fetchone()[0]})")
+for table in ("session", "stream", "transition"):
+    rows = copy.execute(f"SELECT * FROM {table} ORDER BY rowid")
+    print(f"-- {table}: " + " | ".join(column[0] for column in rows.description))
+    for row in rows:
+        print(" | ".join(str(value) for value in row))
+PY
 }
 
 # --- headless and one-shot CLI runs -----------------------------------------
@@ -431,6 +460,7 @@ main() {
     port) cmd_port "$@" ;;
     config) cmd_config "$@" ;;
     pcap) cmd_pcap "$@" ;;
+    db) cmd_db "$@" ;;
     cli) cmd_cli "$@" ;;
     tui) cmd_tui "$@" ;;
     fixture) cmd_fixture "$@" ;;

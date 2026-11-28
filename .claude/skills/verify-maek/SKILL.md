@@ -22,7 +22,7 @@ Every command below runs from the repo root through `.claude/skills/verify-maek/
    - Headless or one-shot: `maekctl cli LABEL [--lines N] [--secs S] -- <maek args>`. It returns when maek has printed N lines or after S seconds (default 15). Ready means the first line arrived. Teardown is automatic.
    - TUI: `maekctl tui start -- <maek args>`, then `maekctl tui wait '<n> streams'`. The summary line ` maek  <n> streams …` means the TUI is drawing. Teardown: `maekctl tui keys q`, then `maekctl tui stop`.
 
-There is no data dir, and no server unless maek runs with `--listen`, which serves the HTTP API (`features/api.md`). Inputs come from fixtures: `maekctl fixture rtp NAME -- --port P [...]` starts an RTP sender, and `maekctl fixture camera NAME -- --mode MODE` starts a fake RTSP camera on a free port, which `maekctl fixture port NAME` prints. Get free ports from `maekctl port`. Cameras and senders stand in for real devices at the network boundary, which is the only place maek meets the outside world. For a real RTSP server, `features/rtsp-session.md` runs mediamtx in docker, fed by ffmpeg.
+maek's only data file is its history, `scratch/state/maek/history.sqlite3` under isolation (`features/history.md`). There is no server unless maek runs with `--listen`, which serves the HTTP API (`features/api.md`). Inputs come from fixtures: `maekctl fixture rtp NAME -- --port P [...]` starts an RTP sender, and `maekctl fixture camera NAME -- --mode MODE` starts a fake RTSP camera on a free port, which `maekctl fixture port NAME` prints. Get free ports from `maekctl port`. Cameras and senders stand in for real devices at the network boundary, which is the only place maek meets the outside world. For a real RTSP server, `features/rtsp-session.md` runs mediamtx in docker, fed by ffmpeg.
 
 Never run `target/debug/maek` directly. With no arguments it reads `~/.config/maek/config.toml`, which holds the user's real camera passwords and makes maek connect to real cameras.
 
@@ -36,6 +36,7 @@ Never run `target/debug/maek` directly. With no arguments it reads `~/.config/ma
 - **One-shot errors:** the same `cli` command. Startup errors print `Error: …` on stderr with exit 1.
 - **TUI:** `maekctl tui start [--size WxH] -- <args>`, `maekctl tui wait REGEX [SECS]`, `maekctl tui keys j|k|Down|Up|q|Escape|C-c`, `maekctl tui capture LABEL`, `maekctl tui selected LABEL`, `maekctl tui status`. Captures include the pane's scrollback, so an `Error:` that maek printed before exiting at startup shows up. Stable handles are the summary line (`<n> streams`, `<k> ● healthy`, `<k> ▲ degraded`, `<k> ◌ unmeasured`, `<k> ✖ down`, `<k> ? unknown`), the header `STATE  NAME  BITRATE  LOSS  JITTER  FPS  TREND  INFO`, stream names in the NAME column, and the help line ` q quit   ↑/↓ select`. The selected row is reverse video, which only the `.ansi` capture shows. `maekctl tui selected LABEL` prints its line number and text.
 - **Config:** `maekctl config NAME <<'EOF' … EOF` writes `scratch/NAME.toml` with mode 600 and prints its absolute path for `-c`. `maekctl config default` writes the file maek reads when given no arguments.
+- **History:** `maekctl db LABEL [PATH]` copies the history file to `evidence/LABEL.sqlite3` and prints its sessions, streams and transitions to `evidence/LABEL.rows.txt`. With no file, it says so and lists the state dir.
 - **Captures:** `maekctl pcap NAME [--noise-only]` writes `scripts/make_pcap.py`'s synthetic capture to `scratch/NAME.pcap`, copies it to `evidence/NAME.pcap`, and prints its absolute path for `maek sense --read`.
 
 `features/README.md` indexes the feature map. Each feature file holds the exact recipes and expected output.
@@ -47,7 +48,7 @@ Everything lands in `target/verify/<run-id>/evidence/`:
 - `LABEL.cmd`, `LABEL.stdout`, `LABEL.stderr`, `LABEL.exit` for each `cli` run. Exit `0` means `--lines` was reached, `124` means `--secs` stopped a still-running maek (normal for live monitoring), and `1` means maek failed.
 - `LABEL.txt`, `LABEL.ansi`, `LABEL.status` for each TUI capture, plus `tui.cmd`.
 - `fixture-NAME.cmd` and `fixture-NAME.log` for each fixture. A camera also writes `fixture-NAME.requests.jsonl`, one line per RTSP request maek sent: method, URI, transport, whether its Digest auth verified, and the status the camera answered. The raw `Authorization` header is never logged.
-- `config-NAME.toml`, a copy of each config written, and `NAME.pcap`, a copy of each capture.
+- `config-NAME.toml`, a copy of each config written, `NAME.pcap`, a copy of each capture, and `LABEL.sqlite3` and `LABEL.rows.txt` from `maekctl db`.
 
 Proof standards:
 
