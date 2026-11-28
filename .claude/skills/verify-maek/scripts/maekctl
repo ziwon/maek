@@ -46,8 +46,8 @@ usage: maekctl <command> [args]
   tui keys KEY...                     tmux send-keys (j, k, Down, Up, q, Escape, C-c)
   tui wait REGEX [SECS]               wait until the screen matches REGEX (default 10s)
   tui capture LABEL                   save evidence/LABEL.txt (plain) and LABEL.ansi (with styles)
-  tui selected LABEL                  print the line(s) of capture LABEL that start with the
-                                      selection bar ▌
+  tui selected LABEL                  print the line(s) of capture LABEL whose row starts with the
+                                      selection bar ▌, inside the Views panel's border
   tui status                          print "running" or "exited <status>"
   tui stop                            kill the tmux server this run started
   fixture rtp NAME -- ARGS...         start scripts/rtp_send.py ARGS in the background
@@ -366,8 +366,10 @@ cmd_tui() {
     selected)
       local label="${1:?usage: maekctl tui selected LABEL}"
       [[ -f "$EV/$label.txt" ]] || die "no capture $label; run 'maekctl tui capture $label' first"
-      # maek marks the selected row with a bar in its first column.
-      grep -n '^▌' "$EV/$label.txt" | sed -E 's/^([0-9]+):/\1: /; s/[[:space:]]+$//' || true
+      # maek marks the selected row with a bar, a space inside the Views
+      # panel's left border. The borders are left out of what this prints.
+      grep -nE '^(│ )?▌' "$EV/$label.txt" \
+        | sed -E 's/^([0-9]+):(│ )?/\1: /; s/[[:space:]]*(│)?[[:space:]]*$//' || true
       ;;
     status)
       tui_status
