@@ -140,17 +140,70 @@ url = "rtsp://admin:secret@10.0.0.5/live"
 The file holds camera passwords, so keep it readable only by you
 (`chmod 600`).
 
+## Finding streams to monitor
+
+`maek sense` reads captured network traffic and prints a config listing the
+streams in it, ready for `-c`. It is only in builds made with
+`--features capture`, which need libpcap (`libpcap-dev` on Debian and
+Ubuntu). Other builds say so and exit 1.
+
+```console
+$ cargo build --release -p maek --features capture
+$ tcpdump -i eth0 -w lobby.pcap        # or any pcap or pcapng file
+$ maek sense --read lobby.pcap > streams.toml
+$ maek -c streams.toml
+```
+
+`--read FILE` reads the whole file, and `--interface IFACE` captures for
+30 s. `--seconds N` changes either. Capturing on an interface needs root, or
+`CAP_NET_RAW` and `CAP_NET_ADMIN` on the binary. To see traffic between
+cameras and recorders, capture on a switch's mirror port.
+
+```toml
+# maek sense: read 2496 packets, 3.0 s of traffic, from lobby.pcap
+
+# from 10.0.0.20:554 to 10.0.0.9, auth required, RTP over TCP, 1 track, ~1619 kbps
+[[streams]]
+url = "rtsp://10.0.0.20/live"
+
+# from 10.0.0.31:40000 to group 239.1.1.1, joined by 10.0.0.9, ~1619 kbps, 200 packets/s
+[[streams]]
+url = "rtp://239.1.1.1:5004"
+
+# unicast RTP from 10.0.0.7:40000 to 10.0.0.9:5004, ~138 kbps, 100 packets/s; only 10.0.0.9 can listen to it
+```
+
+- An RTSP session is found by the requests a client sends, on any port, not
+  by port number. Each URL a client requested gets one `[[streams]]`. Its
+  comment gives the server and clients, `auth required` when the server
+  answered 401, how SETUP carried RTP, the tracks in the SDP, and the
+  bitrate. URLs never include credentials, so add `user:password@` where
+  auth is required.
+- A UDP flow is RTP when every packet but its RTCP parses as RTP version 2
+  with one SSRC, there are at least 20, and their sequence numbers mostly
+  advance by one.
+- RTP sent to a multicast group gets one `[[streams]]` per group and port,
+  with the hosts whose IGMPv2 or IGMPv3 reports joined it. A group joined
+  with no RTP seen is a comment.
+- RTP to a unicast address that no RTSP session set up is a comment, because
+  only the host it goes to can listen to it.
+
+Nothing found prints `# no streams found in <file or interface>` and exits 0.
+
 ## Layout
 
 | Crate | Role | May depend on |
 |---|---|---|
 | `crates/maek-proto` | Sans-I/O parsing: RTSP, SDP, RTP, RTCP, URLs, auth | nothing in the workspace |
 | `crates/maek-core` | Stream model, health classification, collectors | `maek-proto` |
-| `crates/maek` | The `maek` binary: CLI, TUI, headless output | `maek-core` |
+| `crates/maek-capture` | Finding RTSP sessions, RTP flows and multicast groups in captured frames, and reading frames through libpcap with its `pcap` feature | `maek-proto` |
+| `crates/maek` | The `maek` binary: CLI, TUI, headless output | `maek-core`, and `maek-capture` with the `capture` feature |
 
 Rules the split exists to enforce:
 
 - `maek-proto` never touches a socket or a clock; arrival times are passed in.
+- `maek-capture`'s `Discovery` never touches a socket, file or clock; each frame comes with its capture time. Only its reader touches libpcap.
+- A default build never links libpcap; only `--features capture` does.
 - `maek-core` never touches a terminal, so it can run headless.
 - Health is decided in one place, `maek_core::health::classify`.
 - The monitor uses the observation times its caller supplies.
@@ -161,7 +214,9 @@ Rules the split exists to enforce:
 
 ```bash
 cargo test --workspace
+cargo test --workspace --features maek/capture   # also tests the libpcap reader
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features maek/capture -- -D warnings
 cargo fmt --all --check
 cargo run -p maek -- --demo              # TUI with simulated streams
 cargo run -p maek -- rtsp://user:pass@camera/stream
