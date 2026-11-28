@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -30,4 +31,9 @@ pub struct Cli {
     /// Time between observations of a stream [default: 1, or the config's]
     #[arg(short, long, value_name = "SECONDS")]
     pub interval: Option<f64>,
+
+    /// Serve the HTTP API on this address, such as 127.0.0.1:7070 [default:
+    /// the config's api_listen, if any]
+    #[arg(long, value_name = "ADDR")]
+    pub listen: Option<SocketAddr>,
 }

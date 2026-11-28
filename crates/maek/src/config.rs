@@ -1,12 +1,15 @@
 //! The TOML config file: streams, interval and health thresholds.
 
 use std::env;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use maek_core::health::Thresholds;
 use maek_core::model::StreamSpec;
 use serde::Deserialize;
+
+use crate::api::Token;
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +20,9 @@ pub struct Config {
     thresholds: ThresholdOverrides,
     #[serde(default)]
     streams: Vec<StreamEntry>,
+    /// Where to serve the HTTP API.
+    pub api_listen: Option<SocketAddr>,
+    pub api_token: Option<Token>,
 }
 
 /// Every field is optional so a config only names what it changes.
@@ -149,6 +155,29 @@ mod tests {
     fn stream_needs_a_url() {
         let error = toml::from_str::<Config>("[[streams]]\nname = \"x\"").unwrap_err();
         assert!(error.to_string().contains("missing field `url`"), "{error}");
+    }
+
+    #[test]
+    fn api_keys_parse_and_the_token_is_checked() {
+        let config = parse("api_listen = \"127.0.0.1:7070\"\napi_token = \"s3cr3t\"");
+        assert_eq!(
+            config.api_listen,
+            Some(SocketAddr::from(([127, 0, 0, 1], 7070)))
+        );
+        assert_eq!(config.api_token, Token::try_from("s3cr3t".to_owned()).ok());
+        assert!(!format!("{config:?}").contains("s3cr3t"));
+
+        for (text, expected) in [
+            ("api_listen = \"localhost\"", "invalid socket address"),
+            ("api_token = \"\"", "api_token must be printable ASCII"),
+            (
+                "api_token = \"two words\"",
+                "api_token must be printable ASCII",
+            ),
+        ] {
+            let error = toml::from_str::<Config>(text).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]

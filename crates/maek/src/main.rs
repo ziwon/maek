@@ -1,3 +1,4 @@
+mod api;
 mod cli;
 mod config;
 mod source;
@@ -11,9 +12,10 @@ use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use maek_core::health::Health;
 use maek_core::model::{Observation, StreamSpec};
-use maek_core::monitor::{Cause, Monitor};
+use maek_core::monitor::{Cause, Monitor, Transition};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
+use crate::api::Requests;
 use crate::cli::Cli;
 use crate::config::Config;
 use crate::source::Source;
@@ -41,6 +43,7 @@ fn main() -> Result<()> {
     let mut monitor = Monitor::new(streams, config.thresholds());
     let streams: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
 
+    let requests = api::start(cli.listen.or(config.api_listen), config.api_token)?;
     let source = if cli.demo {
         Source::demo(&streams, interval)
     } else {
@@ -51,9 +54,9 @@ fn main() -> Result<()> {
     };
 
     if cli.headless {
-        run_headless(&mut monitor, source, cli.events)
+        run_headless(&mut monitor, source, &requests, cli.events)
     } else {
-        tui::run(&mut monitor, source)
+        tui::run(&mut monitor, source, &requests)
     }
 }
 
@@ -109,9 +112,21 @@ fn demo_streams() -> Vec<StreamSpec> {
     .collect()
 }
 
-fn run_headless(monitor: &mut Monitor, mut source: Source, events: bool) -> Result<()> {
+fn run_headless(
+    monitor: &mut Monitor,
+    mut source: Source,
+    requests: &Requests,
+    events: bool,
+) -> Result<()> {
     let mut stdout = io::stdout().lock();
     loop {
+        let changes = requests.answer(monitor, &mut source, SystemTime::now());
+        for change in changes.iter().filter(|_| events) {
+            let name = api::name_of(monitor, &change.stream);
+            if writeln!(stdout, "{}", event_line(name, change)).is_err() {
+                return Ok(());
+            }
+        }
         for (id, observation) in source.drain() {
             let Some((stream, change)) = monitor.record(&id, observation, SystemTime::now()) else {
                 continue;
@@ -119,13 +134,7 @@ fn run_headless(monitor: &mut Monitor, mut source: Source, events: bool) -> Resu
             let name = &stream.spec.name;
             let line = if events {
                 let Some(change) = change else { continue };
-                format!(
-                    "{} {name} {} -> {} {}",
-                    utc_timestamp(change.at),
-                    health_name(change.from),
-                    health_name(change.to),
-                    cause(change.cause)
-                )
+                event_line(name, &change)
             } else {
                 format!(
                     "{name} {} {}",
@@ -139,6 +148,16 @@ fn run_headless(monitor: &mut Monitor, mut source: Source, events: bool) -> Resu
         }
         std::thread::sleep(POLL_PERIOD);
     }
+}
+
+fn event_line(name: &str, change: &Transition) -> String {
+    format!(
+        "{} {name} {} -> {} {}",
+        utc_timestamp(change.at),
+        health_name(change.from),
+        health_name(change.to),
+        cause(change.cause)
+    )
 }
 
 fn health_name(health: Health) -> &'static str {

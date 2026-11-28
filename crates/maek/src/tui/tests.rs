@@ -9,6 +9,7 @@ use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 
 use super::*;
+use crate::api::{self, Client};
 
 /// 2026-11-28T04:05:06Z, which is 13:05:06 in [`SEOUL`].
 fn noon() -> SystemTime {
@@ -41,6 +42,8 @@ struct Tui {
     ui: Ui,
     zone: TimeZone,
     width: u16,
+    client: Client,
+    requests: Requests,
 }
 
 impl Tui {
@@ -55,13 +58,30 @@ impl Tui {
     fn with(specs: impl IntoIterator<Item = StreamSpec>) -> Self {
         let monitor = Monitor::new(specs, Thresholds::default());
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
+        let (client, requests) = api::connect();
         Self {
             source: Source::demo(&specs, Duration::ZERO),
             monitor,
             ui: Ui::default(),
             zone: SEOUL,
             width: 120,
+            client,
+            requests,
         }
+    }
+
+    /// Sends one API request and answers it at [`noon`], as the event loop
+    /// does, and returns its status.
+    fn api(&mut self, method: &str, url: &str, body: &str) -> u16 {
+        let reply = self.client.send(method, url, body);
+        serve(
+            &self.requests,
+            &mut self.monitor,
+            &mut self.ui,
+            &mut self.source,
+            noon(),
+        );
+        reply.recv().unwrap().status()
     }
 
     /// Records one observation from the source for each stream it simulates,
@@ -1132,4 +1152,59 @@ fn add_remove_and_pause_belong_to_the_streams_view() {
         assert!(!screen[0].contains("paused"), "{}", screen[0]);
         assert!(bottom(&tui).starts_with(" q quit"), "view {view}");
     }
+}
+
+#[test]
+fn the_selection_stays_on_its_stream_while_the_api_changes_streams() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("jj");
+    let body = r#"{"url": "rtsp://cam-4/live", "name": "yard"}"#;
+    assert_eq!(tui.api("POST", "/v1/streams", body), 201);
+    assert_eq!(
+        tui.api("DELETE", "/v1/streams/rtsp%3A%2F%2Fcam-1%2Flive", ""),
+        204
+    );
+    let screen = tui.screen(noon());
+    assert_eq!(column(&screen, "NAME", 18), ["dock", "garage", "yard"]);
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("garage"),
+        "{selected:?}"
+    );
+
+    let _ = tui.type_keys("d");
+    assert_eq!(bottom(&tui), " remove garage? y/n");
+    assert_eq!(
+        tui.api("DELETE", "/v1/streams/rtsp%3A%2F%2Fcam-3%2Flive", ""),
+        204
+    );
+    assert!(bottom(&tui).starts_with(" q quit"), "{}", bottom(&tui));
+    let selected = tui.selected(noon());
+    assert!(
+        selected.len() == 1 && selected[0].contains("yard"),
+        "{selected:?}"
+    );
+    let _ = tui.type_keys("y");
+    assert!(tui.screen(noon())[0].contains("2 streams"));
+}
+
+#[test]
+fn an_api_pause_keeps_a_scrolled_events_view_in_place() {
+    let mut tui = thirty_changes();
+    let _ = tui.type_keys("jj");
+    assert_eq!(top_event(&tui), "13:04:33");
+    let pause = "/v1/streams/rtsp%3A%2F%2Fcam-2%2Flive/pause";
+    assert_eq!(tui.api("POST", pause, ""), 200);
+    assert_eq!(top_event(&tui), "13:04:33");
+    let screen = tui.screen(noon());
+    assert!(
+        screen[1].trim_end().ends_with("3 newer changes above"),
+        "{}",
+        screen[1]
+    );
+    let _ = tui.type_keys("3");
+    assert_eq!(
+        rows(&tui.screen(noon()), "TIME")[0],
+        "13:05:06 dock unknown -> paused operator"
+    );
 }

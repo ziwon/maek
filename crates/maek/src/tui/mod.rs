@@ -22,14 +22,15 @@ use ratatui::layout::{Constraint, Layout};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::POLL_PERIOD;
+use crate::api::Requests;
 use crate::source::{self, Source};
 use prompt::Prompt;
 use streams::SortKey;
 
 /// Runs the TUI until the user quits.
-pub fn run(monitor: &mut Monitor, source: Source) -> Result<()> {
+pub fn run(monitor: &mut Monitor, source: Source, requests: &Requests) -> Result<()> {
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, monitor, source);
+    let result = event_loop(&mut terminal, monitor, source, requests);
     ratatui::restore();
     result
 }
@@ -38,11 +39,13 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     monitor: &mut Monitor,
     mut source: Source,
+    requests: &Requests,
 ) -> Result<()> {
     let zone = TimeZone::system();
     let mut ui = Ui::default();
     loop {
         let now = SystemTime::now();
+        serve(requests, monitor, &mut ui, &mut source, now);
         for (id, observation) in source.drain() {
             observe(monitor, &mut ui, &id, observation, now);
         }
@@ -78,6 +81,25 @@ fn observe(
         .is_some_and(|(_, change)| change.is_some());
     if changed && ui.events_scroll > 0 {
         ui.events_scroll = (ui.events_scroll + 1).min(monitor.transitions().len() - 1);
+    }
+}
+
+/// Answers the API's requests, keeping the selection on its stream and a
+/// scrolled events view on the rows it shows.
+fn serve(
+    requests: &Requests,
+    monitor: &mut Monitor,
+    ui: &mut Ui,
+    source: &mut Source,
+    at: SystemTime,
+) {
+    let anchor = ui.anchor(monitor);
+    let changes = requests.answer(monitor, source, at).len();
+    if let Some(anchor) = anchor {
+        ui.restore(monitor, anchor);
+    }
+    if changes > 0 && ui.events_scroll > 0 {
+        ui.events_scroll = (ui.events_scroll + changes).min(monitor.transitions().len() - 1);
     }
 }
 
@@ -206,12 +228,30 @@ impl Ui {
 
     /// Removes the selected stream and selects the one listed in its place.
     fn remove(&mut self, monitor: &mut Monitor, source: &mut Source) {
-        let order = streams::order(monitor.streams(), self.sort);
-        let Some(row) = order.iter().position(|&index| index == self.selected) else {
+        let Some(anchor) = self.anchor(monitor) else {
             return;
         };
-        let id = monitor.streams()[self.selected].spec.id.clone();
-        source::remove_stream(monitor, source, &id);
+        source::remove_stream(monitor, source, &anchor.0);
+        self.restore(monitor, anchor);
+    }
+
+    /// The selected stream, and its row in the listed order.
+    fn anchor(&self, monitor: &Monitor) -> Option<(StreamId, usize)> {
+        let order = streams::order(monitor.streams(), self.sort);
+        let row = order.iter().position(|&index| index == self.selected)?;
+        Some((monitor.streams()[self.selected].spec.id.clone(), row))
+    }
+
+    /// Selects the anchored stream again. Once it is gone, selects the one
+    /// listed in its place and drops a question about removing it.
+    fn restore(&mut self, monitor: &Monitor, (id, row): (StreamId, usize)) {
+        if let Some(index) = monitor.streams().iter().position(|s| s.spec.id == id) {
+            self.selected = index;
+            return;
+        }
+        if self.prompt == Some(Prompt::Remove) {
+            self.prompt = None;
+        }
         let order = streams::order(monitor.streams(), self.sort);
         self.selected = order.get(row).or(order.last()).copied().unwrap_or(0);
     }
