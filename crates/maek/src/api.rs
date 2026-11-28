@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, RecvError, Sender};
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use maek_core::collect::ReceiveBuffer;
 use maek_core::health::Health;
 use maek_core::model::{Observation, RtspTransport, StreamId};
 use maek_core::monitor::{AlreadyMonitored, Monitor, StreamState, Transition};
@@ -342,7 +343,7 @@ fn apply(
             return (answer, None);
         }
         ApiCommand::Status => {
-            let status = StatusView::of(history, deliveries);
+            let status = StatusView::of(history, deliveries, source.receive_buffer());
             (Reply::json(200, &status), None)
         }
         ApiCommand::ListStreams => {
@@ -563,12 +564,21 @@ impl WindowView {
     }
 }
 
-/// The trouble a front end shows: whether history records, and how alerts
-/// to each webhook fared.
+/// The trouble a front end shows: whether history records, how alerts to
+/// each webhook fared, and the receive buffer maek's UDP sockets got.
 #[derive(Serialize)]
 struct StatusView<'a> {
     history: HistoryStatus<'a>,
     alerts: AlertsStatus<'a>,
+    receive_buffer: Option<BufferStatus>,
+}
+
+/// In bytes. `null` until a stream that listens on UDP starts.
+#[derive(Serialize)]
+struct BufferStatus {
+    asked: usize,
+    granted: usize,
+    warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -591,7 +601,11 @@ struct WebhookStatus<'a> {
 }
 
 impl<'a> StatusView<'a> {
-    fn of(history: &'a HistoryWriter, deliveries: &'a [Delivery]) -> Self {
+    fn of(
+        history: &'a HistoryWriter,
+        deliveries: &'a [Delivery],
+        buffer: Option<ReceiveBuffer>,
+    ) -> Self {
         let webhooks = deliveries
             .iter()
             .map(|delivery| WebhookStatus {
@@ -607,6 +621,11 @@ impl<'a> StatusView<'a> {
                 error: history.error(),
             },
             alerts: AlertsStatus { webhooks },
+            receive_buffer: buffer.map(|buffer| BufferStatus {
+                asked: buffer.asked,
+                granted: buffer.granted,
+                warning: crate::buffer_warning(buffer),
+            }),
         }
     }
 }

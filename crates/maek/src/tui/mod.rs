@@ -95,6 +95,7 @@ fn event_loop(
         ui.trouble = Trouble {
             history: history.error().map(str::to_owned),
             capture: source.failure().map(str::to_owned),
+            buffer: source.receive_buffer().and_then(crate::buffer_warning),
             webhooks: alerts.deliveries().to_vec(),
         };
         ui.past.tick(ui.view == View::History, history, now);

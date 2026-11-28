@@ -1561,6 +1561,7 @@ fn notices_say_why_history_and_a_capture_stopped_and_which_webhook_fails_in_ever
     tui.ui.trouble = Trouble {
         history: Some(stopped.into()),
         capture: Some(capture.into()),
+        buffer: None,
         webhooks: vec![
             failing("https://hooks.slack.com", &[]),
             failing(
@@ -1584,6 +1585,27 @@ fn notices_say_why_history_and_a_capture_stopped_and_which_webhook_fails_in_ever
         for row in 20..23 {
             assert_eq!(buffer[(1, row)].fg, Color::Red, "view {view}");
         }
+    }
+}
+
+#[test]
+fn a_receive_buffer_smaller_than_maek_asks_for_shows_in_red_in_every_view() {
+    let mut tui = Tui::cameras();
+    tui.width = 140;
+    let warning = crate::buffer_warning(maek_core::collect::ReceiveBuffer {
+        asked: 4 * 1024 * 1024,
+        granted: 212_992,
+    });
+    tui.ui.trouble.buffer = warning.clone();
+    for view in ['1', '2', '3', '4'] {
+        let _ = tui.press([KeyCode::Char(view)]);
+        let buffer = tui.buffer(noon());
+        assert_eq!(
+            lines(&buffer)[22].trim_end(),
+            format!(" {}", warning.as_deref().unwrap()),
+            "view {view}"
+        );
+        assert_eq!(buffer[(1, 22)].fg, Color::Red, "view {view}");
     }
 }
 

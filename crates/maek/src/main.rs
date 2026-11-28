@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
+use maek_core::collect::ReceiveBuffer;
 use maek_core::health::Health;
 use maek_core::model::{Observation, RtspTransport, StreamSpec};
 use maek_core::monitor::{Cause, Monitor, StreamState, Transition};
@@ -250,8 +251,13 @@ fn run_headless(
     }
     let mut stdout = io::stdout().lock();
     let mut reported = false;
+    let mut warned = false;
     'run: while !stop.load(Ordering::Relaxed) {
         let observed = source::take(monitor, &mut source);
+        if !warned && let Some(warning) = source.receive_buffer().and_then(buffer_warning) {
+            eprintln!("warning: {warning}");
+            warned = true;
+        }
         let now = source.now();
         let changes = requests.answer(monitor, &mut source, &history, alerts.deliveries(), now);
         for change in changes.iter().filter(|_| events) {
@@ -359,6 +365,23 @@ fn detail(observation: Observation) -> String {
     }
 }
 
+/// Why bursts may overflow maek's UDP sockets, when the system grants them
+/// less receive buffer than maek asks for.
+fn buffer_warning(buffer: ReceiveBuffer) -> Option<String> {
+    let advice = if cfg!(target_os = "linux") {
+        format!("; raise net.core.rmem_max to {}", buffer.asked)
+    } else {
+        String::new()
+    };
+    buffer.is_short().then(|| {
+        format!(
+            "the kernel granted {} KB of the {} KB receive buffer maek asks for, so bursts may be dropped here{advice}",
+            buffer.granted / 1024,
+            buffer.asked / 1024
+        )
+    })
+}
+
 /// A duration the way the TUI's `FOR` column shows it: `12s`, `3m`, `2h05m`,
 /// `4d03h`.
 fn short_duration(duration: Duration) -> String {
@@ -409,6 +432,26 @@ fn utc_timestamp(at: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warns_only_about_a_buffer_smaller_than_maek_asks_for() {
+        let asked = 4 * 1024 * 1024;
+        let short = ReceiveBuffer {
+            asked,
+            granted: 212_992,
+        };
+        assert_eq!(
+            buffer_warning(short).as_deref(),
+            Some(
+                "the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304"
+            )
+        );
+        let full = ReceiveBuffer {
+            asked,
+            granted: asked,
+        };
+        assert_eq!(buffer_warning(full), None);
+    }
 
     #[test]
     fn event_timestamps_use_whole_utc_seconds() {

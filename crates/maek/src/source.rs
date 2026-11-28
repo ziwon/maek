@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
-use maek_core::collect::{self, Tls, sim::Sim};
+use maek_core::collect::{self, ReceiveBuffer, Tls, sim::Sim};
 use maek_core::model::{Observation, RtspTransport, StreamId, StreamSpec};
 use maek_core::monitor::{Monitor, Transition};
 use tokio::runtime::Runtime;
@@ -33,6 +33,9 @@ pub enum Source {
         interval: Duration,
         defaults: Defaults,
         tls: Tls,
+        /// What the system granted when the first stream that listens on
+        /// UDP started.
+        buffer: Option<ReceiveBuffer>,
         /// Runs the collectors; dropping it stops them.
         runtime: Runtime,
     },
@@ -91,6 +94,7 @@ impl Source {
             interval,
             defaults,
             tls: Tls::system(),
+            buffer: None,
             runtime,
         };
         for stream in streams {
@@ -141,6 +145,15 @@ impl Source {
         }
     }
 
+    /// The receive buffer the system grants maek's UDP sockets, once a
+    /// stream that listens on one has started. Only live sources have them.
+    pub fn receive_buffer(&self) -> Option<ReceiveBuffer> {
+        match self {
+            Self::Live { buffer, .. } => *buffer,
+            _ => None,
+        }
+    }
+
     pub fn start(&mut self, stream: &StreamSpec) {
         match self {
             #[cfg(feature = "capture")]
@@ -151,9 +164,13 @@ impl Source {
                 sender,
                 interval,
                 tls,
+                buffer,
                 runtime,
                 ..
             } => {
+                if buffer.is_none() && collect::listens_on_udp(stream) {
+                    *buffer = ReceiveBuffer::granted().ok();
+                }
                 let collector = runtime.spawn(collect::run(
                     stream.clone(),
                     *interval,

@@ -853,6 +853,7 @@ fn status_shows_whether_history_records_and_how_each_webhook_fared() {
         serde_json::json!({
             "history": {"enabled": false, "error": null},
             "alerts": {"webhooks": []},
+            "receive_buffer": null,
         })
     );
 
@@ -876,6 +877,7 @@ fn status_shows_whether_history_records_and_how_each_webhook_fared() {
                 {"host": "http://127.0.0.1:5669", "sent": 1, "failed": 2, "last_error": "it answered 500"},
                 {"host": "https://hooks.slack.com", "sent": 1, "failed": 1, "last_error": null},
             ]},
+            "receive_buffer": null,
         })
     );
 
@@ -884,6 +886,36 @@ fn status_shows_whether_history_records_and_how_each_webhook_fared() {
         front.get("/v1/status")["history"],
         serde_json::json!({"enabled": true, "error": null})
     );
+}
+
+/// Linux grants what maek asks for, up to `net.core.rmem_max`.
+#[cfg(target_os = "linux")]
+#[test]
+fn status_gives_the_receive_buffer_once_a_stream_listens_on_udp() {
+    let limit: usize = std::fs::read_to_string("/proc/sys/net/core/rmem_max")
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let tcp = StreamSpec::new("lobby", "rtsp://127.0.0.1:1/live");
+    let mut front = Front::new([tcp.clone()]);
+    let interval = Duration::from_secs(1);
+    front.source = Source::live(&[tcp], interval, defaults(RtspTransport::Tcp, true)).unwrap();
+    assert_eq!(front.get("/v1/status")["receive_buffer"], Value::Null);
+
+    let body = format!(r#"{{"url": "rtp://127.0.0.1:{port}"}}"#);
+    let (status, added) = front.call("POST", "/v1/streams", &body, at(1));
+    assert_eq!(status, 201, "{added}");
+    let asked = 4 * 1024 * 1024;
+    let buffer = &front.get("/v1/status")["receive_buffer"];
+    assert_eq!(buffer["asked"], asked);
+    assert_eq!(buffer["granted"], asked.min(limit));
+    assert_eq!(buffer["warning"].is_string(), limit < asked, "{buffer}");
 }
 
 #[test]
