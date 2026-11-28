@@ -8,7 +8,8 @@ use maek_proto::rtp::{Packet, Receiver, ReceiverStats};
 use crate::model::Sample;
 
 /// Accumulates the packets of one track and yields a [`Sample`] per window.
-pub(super) struct Track {
+#[derive(Debug)]
+pub struct Track {
     clock_rate: NonZeroU32,
     counts_frames: bool,
     source: Option<(u32, Receiver)>,

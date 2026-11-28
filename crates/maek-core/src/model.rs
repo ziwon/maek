@@ -113,6 +113,14 @@ pub enum Unmeasured {
     NoMediaTrack,
     SetupRefused,
     NoPackets,
+    /// A capture has not shown the stream's media: its session began before
+    /// the capture and has not named its URL since, or its SETUP was missed.
+    NotSeen,
+    /// The capture itself lost packets in the window, so loss on the wire
+    /// cannot be told from loss in the capture.
+    CaptureDropped,
+    /// An `rtsps://` stream, which a capture cannot read.
+    Encrypted,
 }
 
 impl fmt::Display for Unmeasured {
@@ -123,6 +131,9 @@ impl fmt::Display for Unmeasured {
             Self::NoMediaTrack => "no media track",
             Self::SetupRefused => "setup refused",
             Self::NoPackets => "no packets",
+            Self::NotSeen => "not seen on the wire",
+            Self::CaptureDropped => "capture dropped packets",
+            Self::Encrypted => "encrypted",
         })
     }
 }

@@ -3,7 +3,8 @@
 //!
 //! [`run`] monitors one real stream, choosing the collector by URL scheme:
 //! an RTSP session for `rtsp://` and `rtsps://`, a UDP listener for
-//! `rtp://`. [`sim`] generates synthetic observations instead.
+//! `rtp://`. [`sim`] generates synthetic observations instead. [`Track`]
+//! turns one track's packets into samples for any of them.
 
 mod probe;
 pub mod sim;
@@ -18,6 +19,7 @@ use tokio::time::{Instant, sleep};
 
 use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
 pub use probe::Tls;
+pub use track::Track;
 
 const RETRY_MIN: Duration = Duration::from_secs(2);
 const RETRY_MAX: Duration = Duration::from_secs(30);
