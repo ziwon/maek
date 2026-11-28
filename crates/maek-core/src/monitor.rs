@@ -73,7 +73,14 @@ impl StreamState {
 pub struct Monitor {
     thresholds: Thresholds,
     streams: Vec<StreamState>,
-    transitions: VecDeque<Transition>,
+    log: Log,
+}
+
+/// The newest changes, and how many there have been in all.
+#[derive(Debug, Clone, Default)]
+struct Log {
+    recent: VecDeque<Transition>,
+    recorded: u64,
 }
 
 impl Monitor {
@@ -89,7 +96,7 @@ impl Monitor {
         Self {
             thresholds,
             streams,
-            transitions: VecDeque::new(),
+            log: Log::default(),
         }
     }
 
@@ -99,7 +106,14 @@ impl Monitor {
 
     /// The last 1000 health changes across all streams, in recording order.
     pub fn transitions(&self) -> &VecDeque<Transition> {
-        &self.transitions
+        &self.log.recent
+    }
+
+    /// How many changes this monitor has recorded, including those
+    /// [`Monitor::transitions`] no longer holds. A caller that remembers the
+    /// count it last saw knows how many of the newest changes are new to it.
+    pub fn transitions_recorded(&self) -> u64 {
+        self.log.recorded
     }
 
     /// Appends a stream, [`Health::Unknown`] since `at`.
@@ -133,7 +147,7 @@ impl Monitor {
             .iter_mut()
             .find(|stream| stream.spec.id == *id && stream.health != Health::Paused)?;
         Some(change(
-            &mut self.transitions,
+            &mut self.log,
             stream,
             Health::Paused,
             at,
@@ -149,7 +163,7 @@ impl Monitor {
             .iter_mut()
             .find(|stream| stream.spec.id == *id && stream.health == Health::Paused)?;
         Some(change(
-            &mut self.transitions,
+            &mut self.log,
             stream,
             Health::Unknown,
             at,
@@ -170,15 +184,8 @@ impl Monitor {
             .iter_mut()
             .find(|stream| stream.spec.id == *id && stream.health != Health::Paused)?;
         let to = health::classify(&observation, &self.thresholds);
-        let transition = (to != stream.health).then(|| {
-            change(
-                &mut self.transitions,
-                stream,
-                to,
-                at,
-                Cause::Observed(observation),
-            )
-        });
+        let transition = (to != stream.health)
+            .then(|| change(&mut self.log, stream, to, at, Cause::Observed(observation)));
         if stream.history.len() == HISTORY_LEN {
             stream.history.pop_front();
         }
@@ -189,7 +196,7 @@ impl Monitor {
 
 /// Moves `stream` to `to` and logs the change.
 fn change(
-    log: &mut VecDeque<Transition>,
+    log: &mut Log,
     stream: &mut StreamState,
     to: Health,
     at: SystemTime,
@@ -204,10 +211,11 @@ fn change(
     };
     stream.health = to;
     stream.since = Some(at);
-    if log.len() == TRANSITION_LIMIT {
-        log.pop_front();
+    if log.recent.len() == TRANSITION_LIMIT {
+        log.recent.pop_front();
     }
-    log.push_back(change.clone());
+    log.recent.push_back(change.clone());
+    log.recorded += 1;
     change
 }
 
@@ -342,6 +350,7 @@ mod tests {
         }
         let log = monitor.transitions();
         assert_eq!(log.len(), 1000);
+        assert_eq!(monitor.transitions_recorded(), 1002);
         for (seconds, event) in (2..1002).zip(log) {
             assert_eq!(event.at, at(seconds));
             assert_eq!(&event.stream, if seconds % 2 == 0 { &a } else { &b });
