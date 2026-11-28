@@ -1,0 +1,147 @@
+//! Collectors: the code that yields
+//! [`Observation`](crate::model::Observation)s for a stream.
+//!
+//! [`run`] monitors one real stream, choosing the collector by URL scheme:
+//! an RTSP session for `rtsp://`, a UDP listener for `rtp://`. [`sim`]
+//! generates synthetic observations instead.
+
+mod probe;
+pub mod sim;
+mod track;
+mod udp;
+
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use maek_proto::url::{Scheme, StreamUrl};
+use tokio::time::{Instant, sleep};
+
+use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
+
+const RETRY_MIN: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Monitors one stream until the receiving end of `observations` is dropped.
+///
+/// One observation is sent per interval while the stream can be collected.
+/// When collection fails, the reason is sent and collection is retried with
+/// a growing delay.
+pub async fn run(
+    spec: StreamSpec,
+    interval: Duration,
+    observations: Sender<(StreamId, Observation)>,
+) {
+    let report = |observation| observations.send((spec.id.clone(), observation)).is_ok();
+    let url = match StreamUrl::parse(&spec.url) {
+        Ok(url) if url.scheme != Scheme::Rtsps => url,
+        _ => {
+            // Retrying cannot fix a URL.
+            report(Observation::Unreachable(Unreachable::BadUrl));
+            return;
+        }
+    };
+
+    let mut retry = RETRY_MIN;
+    loop {
+        let started = Instant::now();
+        let Err(end) = match url.scheme {
+            Scheme::Rtp => udp::session(&spec.id, &url, interval, &observations).await,
+            Scheme::Rtsp | Scheme::Rtsps => {
+                probe::session(&spec.id, &url, interval, &observations).await
+            }
+        };
+        let End::Failed(observation) = end else {
+            return;
+        };
+        if !report(observation) {
+            return;
+        }
+        // A session that outlived the longest delay was working, so the next
+        // failure is a new incident rather than a repeat of the last one.
+        if started.elapsed() > RETRY_MAX {
+            retry = RETRY_MIN;
+        }
+        sleep(retry).await;
+        retry = (retry * 2).min(RETRY_MAX);
+    }
+}
+
+/// Why a collection session ended.
+enum End {
+    Failed(Observation),
+    /// Nobody is listening for observations any more.
+    Stopped,
+}
+
+impl From<Unreachable> for End {
+    fn from(reason: Unreachable) -> Self {
+        Self::Failed(Observation::Unreachable(reason))
+    }
+}
+
+impl From<Unmeasured> for End {
+    fn from(reason: Unmeasured) -> Self {
+        Self::Failed(Observation::Unmeasured(reason))
+    }
+}
+
+#[cfg(test)]
+mod testing {
+    use std::sync::mpsc::{Receiver, channel};
+
+    use super::*;
+
+    pub const INTERVAL: Duration = Duration::from_millis(300);
+    pub const RTP_PAYLOAD_LEN: usize = 100;
+
+    pub type Inbox = Receiver<(StreamId, Observation)>;
+
+    /// An RTP packet of 112 bytes whose timestamp advances 5 ms per sequence
+    /// number at a 90 kHz clock.
+    pub fn rtp(sequence: u16, ssrc: u32, marker: bool) -> Vec<u8> {
+        let mut packet = vec![0x80, 96 | (u8::from(marker) << 7)];
+        packet.extend_from_slice(&sequence.to_be_bytes());
+        packet.extend_from_slice(&(u32::from(sequence) * 450).to_be_bytes());
+        packet.extend_from_slice(&ssrc.to_be_bytes());
+        packet.resize(12 + RTP_PAYLOAD_LEN, 0xab);
+        packet
+    }
+
+    /// Starts a collector for `url`.
+    pub fn collect(url: impl Into<String>) -> Inbox {
+        let (sender, inbox) = channel();
+        tokio::spawn(run(StreamSpec::from_url(url), INTERVAL, sender));
+        inbox
+    }
+
+    /// Waits for the collector's next observation.
+    pub async fn next(inbox: Inbox) -> (Observation, Inbox) {
+        tokio::task::spawn_blocking(move || {
+            let (_, observation) = inbox
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the collector reports within ten seconds");
+            (observation, inbox)
+        })
+        .await
+        .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::*;
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reports_urls_it_cannot_collect_once_and_stops() {
+        for url in ["not a url", "rtsps://cam.local/s", "http://cam.local/s"] {
+            let (observation, inbox) = next(collect(url)).await;
+            assert_eq!(observation, Observation::Unreachable(Unreachable::BadUrl));
+            let stopped = tokio::task::spawn_blocking(move || inbox.recv().is_err());
+            assert!(
+                stopped.await.unwrap(),
+                "the collector for {url} kept running"
+            );
+        }
+    }
+}

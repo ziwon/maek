@@ -1,0 +1,152 @@
+//! What a stream is and what a collector can say about it.
+
+use std::fmt;
+
+/// Stable identity of a stream: its URL with any credentials removed.
+///
+/// Derived from the URL rather than from list position, so stored history
+/// still points at the same stream after a restart or a reordered config, and
+/// so the id is safe to log.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StreamId(String);
+
+impl StreamId {
+    pub fn from_url(url: &str) -> Self {
+        Self(maek_proto::url::redact(url))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StreamId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A stream the user asked to monitor.
+#[derive(Debug, Clone)]
+pub struct StreamSpec {
+    pub id: StreamId,
+    pub name: String,
+    /// Full URL, possibly with credentials. Never log this; log `id`.
+    pub url: String,
+}
+
+impl StreamSpec {
+    /// A stream named after its credential-free URL.
+    pub fn from_url(url: impl Into<String>) -> Self {
+        let url = url.into();
+        let id = StreamId::from_url(&url);
+        Self {
+            name: id.to_string(),
+            id,
+            url,
+        }
+    }
+
+    pub fn new(name: impl Into<String>, url: impl Into<String>) -> Self {
+        let url = url.into();
+        Self {
+            id: StreamId::from_url(&url),
+            name: name.into(),
+            url,
+        }
+    }
+}
+
+/// Numbers measured from real packets over one collection window.
+///
+/// A field is `None` when the collector could not measure it, never a
+/// placeholder value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub bitrate_kbps: f64,
+    pub loss_pct: f64,
+    pub jitter_ms: f64,
+    pub fps: Option<f64>,
+    pub setup_latency_ms: Option<f64>,
+    pub packets_received: u64,
+    pub packets_lost: u64,
+}
+
+/// Why a stream answered but produced no [`Sample`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmeasured {
+    AuthRequired,
+    AuthRejected,
+    NoMediaTrack,
+    SetupRefused,
+    NoPackets,
+}
+
+impl fmt::Display for Unmeasured {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AuthRequired => "credentials required",
+            Self::AuthRejected => "credentials rejected",
+            Self::NoMediaTrack => "no media track",
+            Self::SetupRefused => "setup refused",
+            Self::NoPackets => "no packets",
+        })
+    }
+}
+
+/// Why a stream could not be reached at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreachable {
+    BadUrl,
+    ConnectFailed,
+    /// The local address of an `rtp://` stream could not be listened on.
+    BindFailed,
+    Timeout,
+    /// The peer answered with something that is not RTSP.
+    BadResponse,
+    ServerError(u16),
+}
+
+impl fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadUrl => f.write_str("bad URL"),
+            Self::ConnectFailed => f.write_str("connection failed"),
+            Self::BindFailed => f.write_str("cannot listen on address"),
+            Self::Timeout => f.write_str("timed out"),
+            Self::BadResponse => f.write_str("not an RTSP server"),
+            Self::ServerError(status) => write!(f, "server answered {status}"),
+        }
+    }
+}
+
+/// The result of one collection attempt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Observation {
+    Measured(Sample),
+    Unmeasured(Unmeasured),
+    Unreachable(Unreachable),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_id_drops_credentials() {
+        let id = StreamId::from_url("rtsp://admin:p@ss@10.0.0.5:554/live/main");
+        assert_eq!(id.as_str(), "rtsp://10.0.0.5:554/live/main");
+    }
+
+    #[test]
+    fn stream_id_keeps_url_without_credentials() {
+        let id = StreamId::from_url("rtp://239.1.1.1:5004");
+        assert_eq!(id.as_str(), "rtp://239.1.1.1:5004");
+    }
+
+    #[test]
+    fn stream_id_ignores_at_sign_in_path() {
+        let id = StreamId::from_url("rtsp://cam.local/user@home");
+        assert_eq!(id.as_str(), "rtsp://cam.local/user@home");
+    }
+}

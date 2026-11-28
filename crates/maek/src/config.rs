@@ -1,0 +1,162 @@
+//! The TOML config file: streams, interval and health thresholds.
+
+use std::env;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use maek_core::health::Thresholds;
+use maek_core::model::StreamSpec;
+use serde::Deserialize;
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Seconds between observations of a stream.
+    pub interval: Option<f64>,
+    #[serde(default)]
+    thresholds: ThresholdOverrides,
+    #[serde(default)]
+    streams: Vec<StreamEntry>,
+}
+
+/// Every field is optional so a config only names what it changes.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThresholdOverrides {
+    loss_degraded_pct: Option<f64>,
+    loss_down_pct: Option<f64>,
+    jitter_degraded_ms: Option<f64>,
+    min_bitrate_kbps: Option<f64>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamEntry {
+    name: Option<String>,
+    url: String,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read config file {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))
+    }
+
+    pub fn thresholds(&self) -> Thresholds {
+        let defaults = Thresholds::default();
+        let overrides = &self.thresholds;
+        Thresholds {
+            loss_degraded_pct: overrides
+                .loss_degraded_pct
+                .unwrap_or(defaults.loss_degraded_pct),
+            loss_down_pct: overrides.loss_down_pct.unwrap_or(defaults.loss_down_pct),
+            jitter_degraded_ms: overrides
+                .jitter_degraded_ms
+                .unwrap_or(defaults.jitter_degraded_ms),
+            min_bitrate_kbps: overrides
+                .min_bitrate_kbps
+                .unwrap_or(defaults.min_bitrate_kbps),
+        }
+    }
+
+    pub fn streams(&self) -> Vec<StreamSpec> {
+        self.streams
+            .iter()
+            .map(|entry| match &entry.name {
+                Some(name) => StreamSpec::new(name, &entry.url),
+                None => StreamSpec::from_url(&entry.url),
+            })
+            .collect()
+    }
+}
+
+/// `$XDG_CONFIG_HOME/maek/config.toml`, falling back to `~/.config`.
+pub fn default_path() -> Option<PathBuf> {
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
+    Some(config_home.join("maek").join("config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn full_config() {
+        let config = parse(
+            r#"
+            interval = 2.5
+
+            [thresholds]
+            loss_degraded_pct = 0.5
+            min_bitrate_kbps = 100
+
+            [[streams]]
+            name = "lobby"
+            url = "rtsp://admin:pw@10.0.0.5/live"
+
+            [[streams]]
+            url = "rtsp://viewer:pw@10.0.0.6:8554/main"
+            "#,
+        );
+        assert_eq!(config.interval, Some(2.5));
+
+        let defaults = Thresholds::default();
+        assert_eq!(
+            config.thresholds(),
+            Thresholds {
+                loss_degraded_pct: 0.5,
+                min_bitrate_kbps: 100.0,
+                ..defaults
+            }
+        );
+
+        let streams = config.streams();
+        let names: Vec<_> = streams.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["lobby", "rtsp://10.0.0.6:8554/main"]);
+        assert_eq!(streams[0].url, "rtsp://admin:pw@10.0.0.5/live");
+        assert_eq!(streams[0].id.as_str(), "rtsp://10.0.0.5/live");
+    }
+
+    #[test]
+    fn empty_config_means_defaults() {
+        let config = parse("");
+        assert_eq!(config, Config::default());
+        assert_eq!(config.thresholds(), Thresholds::default());
+        assert!(config.streams().is_empty());
+    }
+
+    #[test]
+    fn misspelled_keys_are_errors() {
+        for text in [
+            "intervall = 1",
+            "[thresholds]\nloss_warn = 2",
+            "[[streams]]\nurl = \"rtsp://cam/s\"\nnmae = \"x\"",
+        ] {
+            let error = toml::from_str::<Config>(text).unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{error}");
+        }
+    }
+
+    #[test]
+    fn stream_needs_a_url() {
+        let error = toml::from_str::<Config>("[[streams]]\nname = \"x\"").unwrap_err();
+        assert!(error.to_string().contains("missing field `url`"), "{error}");
+    }
+
+    #[test]
+    fn missing_file_is_named_in_the_error() {
+        let error = Config::load(Path::new("/nonexistent/maek.toml")).unwrap_err();
+        assert!(
+            error.to_string().contains("/nonexistent/maek.toml"),
+            "{error}"
+        );
+    }
+}

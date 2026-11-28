@@ -1,0 +1,17 @@
+[package]
+name = "maek-core"
+description = "Stream model, health classification and collectors for maek"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+maek-proto.workspace = true
+socket2 = "0.6.5"
+tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "macros"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
