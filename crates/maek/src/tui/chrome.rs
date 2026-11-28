@@ -96,16 +96,17 @@ pub fn help(view: View) -> Line<'static> {
     Line::styled(format!(" {keys}"), Style::new().fg(Color::DarkGray))
 }
 
-/// What has gone wrong out of sight: why history stopped, and how alerts to
-/// each webhook fared.
+/// What has gone wrong out of sight: why history or a capture stopped, and
+/// how alerts to each webhook fared.
 #[derive(Debug, Default)]
 pub struct Trouble {
     pub history: Option<String>,
+    pub capture: Option<String>,
     pub webhooks: Vec<Delivery>,
 }
 
-/// One red line per trouble: history that stopped, then each webhook whose
-/// newest alert failed. None when all is well.
+/// One red line per trouble: history that stopped, a capture that stopped,
+/// then each webhook whose newest alert failed. None when all is well.
 pub fn notices(trouble: &Trouble) -> Vec<Line<'static>> {
     let alerts = trouble.webhooks.iter().filter_map(|delivery| {
         let reason = delivery.last_error.as_ref()?;
@@ -117,6 +118,7 @@ pub fn notices(trouble: &Trouble) -> Vec<Line<'static>> {
     trouble
         .history
         .iter()
+        .chain(&trouble.capture)
         .cloned()
         .chain(alerts)
         .map(|text| Line::styled(format!(" {text}"), Style::new().fg(Color::Red)))

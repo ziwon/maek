@@ -55,6 +55,39 @@ pub struct Cli {
     /// Do not record health changes in the history file
     #[arg(long)]
     pub no_history: bool,
+
+    /// Measure the streams in packets captured on this interface, such as a
+    /// switch's mirror port, instead of connecting to them; with no streams,
+    /// monitor the ones found
+    #[arg(long, value_name = "IFACE", conflicts_with_all = ["capture_file", "demo"])]
+    pub capture: Option<String>,
+
+    /// Measure the streams in this capture file (pcap or pcapng), replayed in
+    /// capture time; with --headless, exit at its end
+    #[arg(long, value_name = "FILE", conflicts_with = "demo")]
+    pub capture_file: Option<PathBuf>,
+}
+
+impl Cli {
+    /// The capture option given, as it is spelled on the command line.
+    pub fn capture_flag(&self) -> Option<&'static str> {
+        if self.capture.is_some() {
+            Some("--capture")
+        } else if self.capture_file.is_some() {
+            Some("--capture-file")
+        } else {
+            None
+        }
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.capture_flag().is_some()
+    }
+
+    /// Whether streams come from a capture file, whose time is past.
+    pub fn replaying(&self) -> bool {
+        self.capture_file.is_some()
+    }
 }
 
 #[derive(Subcommand, Debug)]

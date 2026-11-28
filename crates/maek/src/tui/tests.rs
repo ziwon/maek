@@ -130,9 +130,11 @@ impl Tui {
     /// as the event loop does, and returns the ids it simulates, sorted.
     fn tick(&mut self, at: SystemTime) -> Vec<String> {
         let mut simulated = Vec::new();
-        for (id, observation) in self.source.drain() {
-            observe(&mut self.monitor, &mut self.ui, &id, observation, at);
-            simulated.push(id.to_string());
+        for batch in self.source.drain() {
+            for (id, observation) in batch.observations {
+                observe(&mut self.monitor, &mut self.ui, &id, observation, at);
+                simulated.push(id.to_string());
+            }
         }
         simulated.sort();
         simulated
@@ -1552,11 +1554,13 @@ fn failing(origin: &str, reasons: &[&str]) -> Delivery {
 }
 
 #[test]
-fn notices_say_why_history_stopped_and_which_webhook_fails_in_every_view() {
+fn notices_say_why_history_and_a_capture_stopped_and_which_webhook_fails_in_every_view() {
     let mut tui = Tui::cameras();
     let stopped = "history stopped: cannot open /proc/x/history.sqlite3: No such file or directory (os error 2)";
+    let capture = "capture stopped: cannot capture on eth0: The interface went down";
     tui.ui.trouble = Trouble {
         history: Some(stopped.into()),
+        capture: Some(capture.into()),
         webhooks: vec![
             failing("https://hooks.slack.com", &[]),
             failing(
@@ -1569,15 +1573,17 @@ fn notices_say_why_history_stopped_and_which_webhook_fails_in_every_view() {
         let _ = tui.press([KeyCode::Char(view)]);
         let buffer = tui.buffer(noon());
         let screen = lines(&buffer);
-        assert_eq!(screen[21].trim_end(), format!(" {stopped}"), "view {view}");
+        assert_eq!(screen[20].trim_end(), format!(" {stopped}"), "view {view}");
+        assert_eq!(screen[21].trim_end(), format!(" {capture}"), "view {view}");
         assert_eq!(
             screen[22].trim_end(),
             " alert to http://127.0.0.1:5669 failed: it answered 500 (2 failed)",
             "view {view}"
         );
         assert!(screen[23].starts_with(" q quit"), "view {view}");
-        assert_eq!(buffer[(1, 21)].fg, Color::Red);
-        assert_eq!(buffer[(1, 22)].fg, Color::Red);
+        for row in 20..23 {
+            assert_eq!(buffer[(1, row)].fg, Color::Red, "view {view}");
+        }
     }
 }
 

@@ -104,8 +104,12 @@ impl Front {
 
     /// The ids of the streams the source simulates, in its order.
     fn simulated(&mut self) -> Vec<String> {
-        let drained = self.source.drain();
-        drained.into_iter().map(|(id, _)| id.to_string()).collect()
+        let drained = self
+            .source
+            .drain()
+            .into_iter()
+            .flat_map(|batch| batch.observations);
+        drained.map(|(id, _)| id.to_string()).collect()
     }
 }
 

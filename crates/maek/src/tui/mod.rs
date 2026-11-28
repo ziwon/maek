@@ -34,11 +34,12 @@ use history::Past;
 use prompt::Prompt;
 use streams::SortKey;
 
-/// Runs the TUI until the user quits, then says why history stopped, if it
-/// did, and which alerts it could not deliver before it quit.
+/// Runs the TUI until the user quits, then says why history or a capture
+/// stopped, if either did, and which alerts it could not deliver before it
+/// quit. A replay that reaches the end of its file stays on screen.
 pub fn run(
     monitor: &mut Monitor,
-    source: Source,
+    mut source: Source,
     requests: &Requests,
     mut history: HistoryWriter,
     mut alerts: Alerts,
@@ -47,17 +48,18 @@ pub fn run(
     let result = event_loop(
         &mut terminal,
         monitor,
-        source,
+        &mut source,
         requests,
         &mut history,
         &mut alerts,
     );
     ratatui::restore();
-    history.close(monitor, SystemTime::now());
-    if let Some(error) = history.error() {
+    let now = source.now();
+    history.close(monitor, now);
+    for error in [history.error(), source.failure()].into_iter().flatten() {
         eprintln!("{error}");
     }
-    for failure in alerts.close(monitor, SystemTime::now()) {
+    for failure in alerts.close(monitor, now) {
         eprintln!("{failure}");
     }
     result
@@ -66,7 +68,7 @@ pub fn run(
 fn event_loop(
     terminal: &mut DefaultTerminal,
     monitor: &mut Monitor,
-    mut source: Source,
+    source: &mut Source,
     requests: &Requests,
     history: &mut HistoryWriter,
     alerts: &mut Alerts,
@@ -74,23 +76,25 @@ fn event_loop(
     let zone = TimeZone::system();
     let mut ui = Ui::default();
     loop {
-        let now = SystemTime::now();
+        let observed = source::take(monitor, source);
+        let now = source.now();
         serve(
             requests,
             monitor,
             &mut ui,
-            &mut source,
+            source,
             history,
             alerts.deliveries(),
             now,
         );
-        for (id, observation) in source.drain() {
-            observe(monitor, &mut ui, &id, observation, now);
+        for (id, observation, at) in observed {
+            observe(monitor, &mut ui, &id, observation, at);
         }
         history.feed(monitor, now);
         alerts.update(monitor, now);
         ui.trouble = Trouble {
             history: history.error().map(str::to_owned),
+            capture: source.failure().map(str::to_owned),
             webhooks: alerts.deliveries().to_vec(),
         };
         ui.past.tick(ui.view == View::History, history, now);
@@ -102,11 +106,7 @@ fn event_loop(
         let Event::Key(key) = event::read()? else {
             continue;
         };
-        if key.kind == KeyEventKind::Press
-            && ui
-                .handle(key, monitor, &mut source, SystemTime::now())
-                .is_break()
-        {
+        if key.kind == KeyEventKind::Press && ui.handle(key, monitor, source, now).is_break() {
             return Ok(());
         }
     }

@@ -108,7 +108,8 @@ impl Reading {
 /// Where health changes are recorded.
 pub enum Target {
     Off,
-    /// For `--demo`, so simulated streams never reach the file.
+    /// For `--demo` and `--capture-file`, so simulated streams and a
+    /// replay's past never reach the file.
     Memory,
     /// The file, or `None` when there is no directory to put it in.
     File(Option<PathBuf>),
@@ -118,7 +119,7 @@ impl Target {
     pub fn of(cli: &Cli, config: &Config) -> Self {
         if cli.no_history || config.history == Some(false) {
             Self::Off
-        } else if cli.demo {
+        } else if cli.demo || cli.replaying() {
             Self::Memory
         } else {
             Self::File(config.history_path.clone().or_else(default_path))

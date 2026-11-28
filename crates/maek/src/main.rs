@@ -37,6 +37,10 @@ fn main() -> Result<()> {
             Command::History(args) => history::show(&args),
         };
     }
+    #[cfg(not(feature = "capture"))]
+    if let Some(flag) = cli.capture_flag() {
+        bail!("{flag} needs a build with --features capture");
+    }
     let config = load_config(&cli)?;
 
     let interval = Duration::try_from_secs_f64(cli.interval.or(config.interval).unwrap_or(1.0))
@@ -55,7 +59,7 @@ fn main() -> Result<()> {
     if streams.is_empty() && cli.demo {
         streams = demo_streams();
     }
-    if streams.is_empty() {
+    if streams.is_empty() && !cli.capturing() {
         bail!("no streams to monitor; pass stream URLs or list them in the config file");
     }
     let mut monitor = Monitor::new(streams, config.thresholds());
@@ -64,20 +68,17 @@ fn main() -> Result<()> {
     let history = Target::of(&cli, &config);
     let requests = api::start(cli.listen.or(config.api_listen), config.api_token)?;
     // Simulated streams carry the config's names, so their alerts would
-    // pass for real ones.
-    let alerts = notify::start(config.alerts.filter(|_| !cli.demo))?;
-    let source = if cli.demo {
-        Source::demo(&streams, interval, defaults)
-    } else {
-        for stream in &streams {
-            check_collectable(&stream.url)?;
-        }
-        Source::live(&streams, interval, defaults)?
-    };
+    // pass for real ones, and a replay's would report the past as news.
+    let alerts = notify::start(config.alerts.filter(|_| !cli.demo && !cli.replaying()))?;
+    let source = start_source(&cli, &streams, interval, defaults)?;
 
-    let history = HistoryWriter::start(history, SystemTime::now());
+    let history = HistoryWriter::start(history, source.now());
     if cli.headless {
-        for stream in streams.iter().filter(|stream| !stream.tls_verify) {
+        // A capture opens no TLS connection, so nothing goes unverified.
+        let unverified = streams
+            .iter()
+            .filter(|stream| !stream.tls_verify && !cli.capturing());
+        for stream in unverified {
             eprintln!(
                 "warning: {}: TLS unverified; maek accepts any certificate this server presents",
                 stream.id
@@ -106,9 +107,38 @@ fn sense(_: SenseArgs) -> Result<()> {
     bail!("maek sense needs a build with --features capture")
 }
 
+/// The collectors for `streams`: simulated, measuring captured packets, or
+/// live sessions and listeners.
+fn start_source(
+    cli: &Cli,
+    streams: &[StreamSpec],
+    interval: Duration,
+    defaults: Defaults,
+) -> Result<Source> {
+    if cli.demo {
+        return Ok(Source::demo(streams, interval, defaults));
+    }
+    for stream in streams {
+        check_collectable(&stream.url)?;
+    }
+    #[cfg(feature = "capture")]
+    {
+        let input = match (&cli.capture, &cli.capture_file) {
+            (Some(interface), _) => Some(maek_capture::Source::Interface(interface.clone())),
+            (None, Some(path)) => Some(maek_capture::Source::File(path.clone())),
+            (None, None) => None,
+        };
+        if let Some(input) = input {
+            return Source::capture(streams, &input, interval, defaults);
+        }
+    }
+    Source::live(streams, interval, defaults)
+}
+
 /// Loads the config named on the command line. Without one, and with nothing
 /// else to monitor, falls back to the default config file, which must then
-/// exist and name at least one stream.
+/// exist and name at least one stream. A capture needs neither, since it can
+/// monitor the streams it finds.
 fn load_config(cli: &Cli) -> Result<Config> {
     if let Some(path) = &cli.config {
         return Config::load(path);
@@ -116,15 +146,22 @@ fn load_config(cli: &Cli) -> Result<Config> {
     if !cli.urls.is_empty() || cli.demo {
         return Ok(Config::default());
     }
-    let path = config::default_path().context("no streams given and no home directory")?;
+    let path = match config::default_path() {
+        Some(path) => path,
+        None if cli.capturing() => return Ok(Config::default()),
+        None => bail!("no streams given and no home directory"),
+    };
     if !path.exists() {
+        if cli.capturing() {
+            return Ok(Config::default());
+        }
         bail!(
             "no streams given; pass stream URLs, use --demo, or list streams in {}",
             path.display()
         );
     }
     let config = Config::load(&path)?;
-    if config.streams(cli.rtsp_transport)?.is_empty() {
+    if config.streams(cli.rtsp_transport)?.is_empty() && !cli.capturing() {
         bail!("{} lists no streams", path.display());
     }
     Ok(config)
@@ -196,8 +233,8 @@ fn demo_streams() -> Vec<StreamSpec> {
     .collect()
 }
 
-/// Runs until stdout closes or a signal asks maek to stop. A second signal
-/// stops it at once.
+/// Runs until stdout closes, a signal asks maek to stop, or a replay reaches
+/// the end of its file. A second signal stops it at once.
 fn run_headless(
     monitor: &mut Monitor,
     mut source: Source,
@@ -214,21 +251,17 @@ fn run_headless(
     let mut stdout = io::stdout().lock();
     let mut reported = false;
     'run: while !stop.load(Ordering::Relaxed) {
-        let changes = requests.answer(
-            monitor,
-            &mut source,
-            &history,
-            alerts.deliveries(),
-            SystemTime::now(),
-        );
+        let observed = source::take(monitor, &mut source);
+        let now = source.now();
+        let changes = requests.answer(monitor, &mut source, &history, alerts.deliveries(), now);
         for change in changes.iter().filter(|_| events) {
             let name = api::name_of(monitor, &change.stream);
             if writeln!(stdout, "{}", event_line(name, change)).is_err() {
                 break 'run;
             }
         }
-        for (id, observation) in source.drain() {
-            let Some((stream, change)) = monitor.record(&id, observation, SystemTime::now()) else {
+        for (id, observation, at) in observed {
+            let Some((stream, change)) = monitor.record(&id, observation, at) else {
                 continue;
             };
             let name = &stream.spec.name;
@@ -246,7 +279,6 @@ fn run_headless(
                 break 'run;
             }
         }
-        let now = SystemTime::now();
         history.feed(monitor, now);
         for failure in alerts.update(monitor, now) {
             eprintln!("{failure}");
@@ -255,16 +287,23 @@ fn run_headless(
             eprintln!("{error}");
             reported = true;
         }
+        if source.ended() {
+            break;
+        }
         std::thread::sleep(POLL_PERIOD);
     }
-    history.close(monitor, SystemTime::now());
+    let now = source.now();
+    history.close(monitor, now);
     if !reported && let Some(error) = history.error() {
         eprintln!("{error}");
     }
-    for failure in alerts.close(monitor, SystemTime::now()) {
+    for failure in alerts.close(monitor, now) {
         eprintln!("{failure}");
     }
-    Ok(())
+    match source.failure() {
+        Some(failure) => bail!("{failure}"),
+        None => Ok(()),
+    }
 }
 
 fn event_line(name: &str, change: &Transition) -> String {
