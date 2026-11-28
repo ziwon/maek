@@ -34,14 +34,15 @@ pub fn report(source: &Source, limit: Option<Duration>) -> Result<String, Captur
     match source {
         Source::File(path) => {
             let fail = |reason: String| CaptureError::File(label.clone(), reason);
-            let mut capture = Capture::from_file(path).map_err(|error| fail(reason(error)))?;
+            let mut capture =
+                Capture::from_file(path).map_err(|error| fail(reason(error, &label)))?;
             let mut discovery = Discovery::new(link(capture.get_datalink()).map_err(fail)?);
             let mut first = None;
             loop {
                 let packet = match capture.next_packet() {
                     Ok(packet) => packet,
                     Err(pcap::Error::NoMorePackets) => break,
-                    Err(error) => return Err(fail(reason(error))),
+                    Err(error) => return Err(fail(reason(error, &label))),
                 };
                 let at = timestamp(packet.header);
                 let first = *first.get_or_insert(at);
@@ -100,10 +101,14 @@ fn timestamp(header: &PacketHeader) -> Duration {
     Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
-/// libpcap's own message, without the crate's prefix.
-fn reason(error: pcap::Error) -> String {
+/// libpcap's own message, without the crate's prefix or the file or
+/// interface name that the error already gives.
+fn reason(error: pcap::Error, label: &str) -> String {
     match error {
-        pcap::Error::PcapError(message) => message,
+        pcap::Error::PcapError(message) => match message.strip_prefix(&format!("{label}: ")) {
+            Some(rest) => rest.to_owned(),
+            None => message,
+        },
         other => other.to_string(),
     }
 }
@@ -111,7 +116,7 @@ fn reason(error: pcap::Error) -> String {
 /// libpcap reports a missing privilege only in its message, as EPERM or
 /// EACCES text or its own "don't have permission" wording.
 fn interface_error(label: &str, error: pcap::Error) -> CaptureError {
-    let reason = reason(error);
+    let reason = reason(error, label);
     let lower = reason.to_ascii_lowercase();
     if lower.contains("permission") || lower.contains("not permitted") {
         CaptureError::PermissionDenied(label.to_owned())
@@ -215,15 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_is_named_in_the_error() {
+    fn a_missing_file_is_named_once_in_the_error() {
         let error = report(&Source::File("/nonexistent/lobby.pcap".into()), None).unwrap_err();
         assert!(matches!(error, CaptureError::File(..)), "{error:?}");
+        let message = error.to_string();
         assert!(
-            error
-                .to_string()
-                .starts_with("cannot read /nonexistent/lobby.pcap: "),
-            "{error}"
+            message.starts_with("cannot read /nonexistent/lobby.pcap: "),
+            "{message}"
         );
+        assert_eq!(message.matches("lobby.pcap").count(), 1, "{message}");
     }
 
     #[test]
