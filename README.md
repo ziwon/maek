@@ -15,11 +15,30 @@ and history.
 
 `maek --demo` simulates streams instead.
 
+## The TUI
+
+The TUI has three views. Switch between them with `1`, `2`, and `3`, or with
+`Tab` and `Shift-Tab`. The bottom line lists the keys of the current view.
+
+| View | What it shows | Keys |
+|---|---|---|
+| Streams | One row per stream: health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order |
+| Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement | `j`/`k` show the next or previous stream |
+| Events | The last 1000 health changes, newest first, in local time, with the measurement or reason behind each | `j`/`k` scroll |
+
+`s` cycles the Streams order through config order, health (worst first),
+name, loss, and bitrate (largest first). The selection stays on the same
+stream when the order changes. While Events is scrolled, new changes leave the
+rows on screen where they are, and the tab line counts the newer changes
+above. Selecting Events again shows the newest change.
+
+`Esc` returns to Streams, and quits from there. `q` and `Ctrl-C` always quit.
+
 ## Watching health changes
 
 The TUI's `FOR` column shows how long each stream has held its current health,
 such as `12s`, `3m`, `2h05m`, or `4d03h`. It shows `—` until the first
-observation.
+observation. The Events view lists each change.
 
 `--headless` prints every observation. Add `--events` to print the first
 verdict for each stream and each subsequent change. Each line gives the UTC
