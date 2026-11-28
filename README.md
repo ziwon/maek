@@ -22,7 +22,7 @@ The TUI has three views. Switch between them with `1`, `2`, and `3`, or with
 
 | View | What it shows | Keys |
 |---|---|---|
-| Streams | One row per stream: health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order |
+| Streams | One row per stream: health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
 | Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement | `j`/`k` show the next or previous stream |
 | Events | The last 1000 health changes, newest first, in local time, with the measurement or reason behind each | `j`/`k` scroll |
 
@@ -33,6 +33,27 @@ rows on screen where they are, and the tab line counts the newer changes
 above. Selecting Events again shows the newest change.
 
 `Esc` returns to Streams, and quits from there. `q` and `Ctrl-C` always quit.
+
+## Changing streams while maek runs
+
+In the Streams view, `a` opens an `add stream:` line. Type a URL, optionally
+followed by a space and a display name, and press `Enter`. maek checks the URL
+as it does on the command line and shows what is wrong in the line, or starts
+monitoring the stream and selects it. The password of `user:password@` shows
+as `•` while you type. `Esc` closes the line.
+
+`d` asks `remove <name>? y/n` and removes the selected stream on `y`. Its past
+health changes stay in the Events view, under its URL.
+
+`p` pauses the selected stream, and `p` again resumes it. maek stops
+collecting a paused stream: it closes the RTSP session, or stops listening on
+the `rtp://` address. The row reads `⏸ paused` in gray, `FOR` counts the
+pause, the summary counts paused streams, and sorting by health lists them
+after healthy ones. A resumed stream is `unknown` until its next observation.
+Each pause and resume shows in the Events view with `operator` as its cause.
+
+These changes last until maek exits. maek never writes the config file.
+`--headless` cannot change streams.
 
 ## Watching health changes
 
