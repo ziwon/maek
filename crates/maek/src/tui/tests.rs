@@ -1542,3 +1542,64 @@ fn history_view_says_how_to_turn_history_on_or_why_it_has_nothing() {
     );
     assert_eq!(buffer[(1, 2)].fg, Color::Red);
 }
+
+fn failing(origin: &str, reasons: &[&str]) -> Delivery {
+    let mut delivery = Delivery::new(origin.into());
+    for reason in reasons {
+        delivery.record(Err((*reason).into()));
+    }
+    delivery
+}
+
+#[test]
+fn notices_say_why_history_stopped_and_which_webhook_fails_in_every_view() {
+    let mut tui = Tui::cameras();
+    let stopped = "history stopped: cannot open /proc/x/history.sqlite3: No such file or directory (os error 2)";
+    tui.ui.trouble = Trouble {
+        history: Some(stopped.into()),
+        webhooks: vec![
+            failing("https://hooks.slack.com", &[]),
+            failing(
+                "http://127.0.0.1:5669",
+                &["connection refused", "it answered 500"],
+            ),
+        ],
+    };
+    for view in ['1', '2', '3', '4'] {
+        let _ = tui.press([KeyCode::Char(view)]);
+        let buffer = tui.buffer(noon());
+        let screen = lines(&buffer);
+        assert_eq!(screen[21].trim_end(), format!(" {stopped}"), "view {view}");
+        assert_eq!(
+            screen[22].trim_end(),
+            " alert to http://127.0.0.1:5669 failed: it answered 500 (2 failed)",
+            "view {view}"
+        );
+        assert!(screen[23].starts_with(" q quit"), "view {view}");
+        assert_eq!(buffer[(1, 21)].fg, Color::Red);
+        assert_eq!(buffer[(1, 22)].fg, Color::Red);
+    }
+}
+
+#[test]
+fn an_alert_notice_clears_once_an_alert_to_that_webhook_is_delivered() {
+    let mut tui = Tui::cameras();
+    let mut webhook = failing("http://127.0.0.1:5669", &["connection refused"]);
+    tui.ui.trouble.webhooks = vec![webhook.clone()];
+    assert_eq!(
+        tui.screen(noon())[22].trim_end(),
+        " alert to http://127.0.0.1:5669 failed: connection refused (1 failed)"
+    );
+
+    webhook.record(Ok(()));
+    tui.ui.trouble.webhooks = vec![webhook.clone()];
+    let screen = tui.screen(noon()).concat();
+    assert!(!screen.contains("alert to"), "{screen}");
+
+    webhook.record(Err("no answer within 5 s".into()));
+    tui.ui.trouble.webhooks = vec![webhook];
+    assert_eq!(
+        tui.screen(noon())[22].trim_end(),
+        " alert to http://127.0.0.1:5669 failed: no answer within 5 s (2 failed)"
+    );
+}

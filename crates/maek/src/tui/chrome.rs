@@ -10,6 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::{VIEWS, View};
+use crate::notify::Delivery;
 
 const HEALTH_ORDER: [Health; 6] = [
     Health::Healthy,
@@ -93,6 +94,33 @@ pub fn help(view: View) -> Line<'static> {
         View::History => "q quit   ↑/↓ select   esc back   tab/1-4 view",
     };
     Line::styled(format!(" {keys}"), Style::new().fg(Color::DarkGray))
+}
+
+/// What has gone wrong out of sight: why history stopped, and how alerts to
+/// each webhook fared.
+#[derive(Debug, Default)]
+pub struct Trouble {
+    pub history: Option<String>,
+    pub webhooks: Vec<Delivery>,
+}
+
+/// One red line per trouble: history that stopped, then each webhook whose
+/// newest alert failed. None when all is well.
+pub fn notices(trouble: &Trouble) -> Vec<Line<'static>> {
+    let alerts = trouble.webhooks.iter().filter_map(|delivery| {
+        let reason = delivery.last_error.as_ref()?;
+        Some(format!(
+            "alert to {} failed: {reason} ({} failed)",
+            delivery.origin, delivery.failed
+        ))
+    });
+    trouble
+        .history
+        .iter()
+        .cloned()
+        .chain(alerts)
+        .map(|text| Line::styled(format!(" {text}"), Style::new().fg(Color::Red)))
+        .collect()
 }
 
 /// Context for the current view, at the right end of the tab line.

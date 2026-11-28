@@ -20,6 +20,7 @@ use maek_core::model::{Observation, StreamId};
 use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
+use ratatui::text::Text;
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::POLL_PERIOD;
@@ -27,6 +28,7 @@ use crate::api::Requests;
 use crate::history::HistoryWriter;
 use crate::notify::{Alerts, Delivery};
 use crate::source::{self, Source};
+use chrome::Trouble;
 pub use chrome::health_duration;
 use history::Past;
 use prompt::Prompt;
@@ -86,8 +88,11 @@ fn event_loop(
             observe(monitor, &mut ui, &id, observation, now);
         }
         history.feed(monitor, now);
-        // The TUI has nowhere to show a failed delivery yet.
         alerts.update(monitor, now);
+        ui.trouble = Trouble {
+            history: history.error().map(str::to_owned),
+            webhooks: alerts.deliveries().to_vec(),
+        };
         ui.past.tick(ui.view == View::History, history, now);
         terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
 
@@ -182,6 +187,7 @@ struct Ui {
     events_scroll: usize,
     prompt: Option<Prompt>,
     past: Past,
+    trouble: Trouble,
 }
 
 impl Ui {
@@ -345,13 +351,16 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, by: usize) -> T {
 }
 
 fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &TimeZone) {
-    let [summary_area, tabs_area, body, help_area] = Layout::vertical([
+    let notices = chrome::notices(&ui.trouble);
+    let [summary_area, tabs_area, body, notices_area, help_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
+        Constraint::Length(notices.len() as u16),
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    frame.render_widget(Text::from(notices), notices_area);
 
     frame.render_widget(chrome::summary(monitor), summary_area);
     frame.render_widget(chrome::tabs(ui.view), tabs_area);
