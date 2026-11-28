@@ -134,9 +134,10 @@ def main() -> int:
 
         time.sleep(WARMUP)
         udp_before, cpu_before, wall_before = udp_counters(), cpu_seconds(maek.pid), time.monotonic()
-        buffers = subprocess.run(["ss", "-u", "-a", "-n", "-m", "-p"], capture_output=True, text=True).stdout
-        granted = sorted(set(re.findall(r"rb(\d+)", " ".join(
-            block for block in buffers.split("UNCONN") if f"pid={maek.pid}," in block))))
+        # ss prints each socket on one line and its memory on the next.
+        sockets = subprocess.run(["ss", "-u", "-a", "-n", "-m", "-p"], capture_output=True, text=True).stdout.splitlines()
+        granted = sorted({size for socket, memory in zip(sockets, sockets[1:]) if f"pid={maek.pid}," in socket
+                          for size in re.findall(r"rb(\d+)", memory)})
         time.sleep(max(args.secs - WARMUP - COOLDOWN, 1))
         udp_after, cpu_after, wall_after = udp_counters(), cpu_seconds(maek.pid), time.monotonic()
         threads, rss = status_field(maek.pid, "Threads"), status_field(maek.pid, "VmRSS")
