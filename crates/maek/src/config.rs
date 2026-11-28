@@ -181,6 +181,29 @@ mod tests {
     }
 
     #[test]
+    fn syntax_errors_do_not_quote_the_line() {
+        let path = env::temp_dir().join(format!("maek-config-test-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[[streams]]\nurl = \"rtsp://admin:secret@cam/live\" junk\n",
+        )
+        .unwrap();
+        let error = Config::load(&path).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+
+        let shown = format!("{error:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        assert_eq!(
+            shown,
+            format!(
+                "invalid config file {}: line 2, column 38: \
+                 unexpected key or value, expected newline, `#`",
+                path.display()
+            )
+        );
+    }
+
+    #[test]
     fn missing_file_is_named_in_the_error() {
         let error = Config::load(Path::new("/nonexistent/maek.toml")).unwrap_err();
         assert!(
