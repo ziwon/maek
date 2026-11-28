@@ -1,6 +1,6 @@
 # Alerts
 
-With `[alerts]` and at least one `[[alerts.webhooks]]` in the config, maek POSTs an alert to every webhook when a stream enters a problem state (by default `unmeasured` or `down`, including its first verdict), and a recovery alert when it is healthy again. A `json` webhook gets `{stream, name, kind, from, to, at, detail}`, and a `slack` webhook gets `{"text": …}`. Within `cooldown_secs` (default 300) a stream alerts again only for a worse state, and a problem the cooldown held back after a recovery goes out when the cooldown ends. Pausing sends nothing, and a resumed stream starts over. Changes from the TUI's keys and the HTTP API alert as observations do. `--demo` sends nothing. Each webhook has its own queue, so a dead one holds up no other. With `--headless`, a delivery that fails three times prints one line on stderr. When maek stops (`q` in the TUI, SIGINT or SIGTERM in headless), it still delivers what is queued, but starts no attempt more than 5 s after stopping, so it waits at most 10 s. No body, and no line maek prints, holds a password or more of a webhook URL than its scheme, host and port.
+With `[alerts]` and at least one `[[alerts.webhooks]]` in the config, maek POSTs an alert to every webhook when a stream enters a problem state (by default `unmeasured` or `down`, including its first verdict), and a recovery alert when it is healthy again. A `json` webhook gets `{stream, name, kind, from, to, at, detail}`, and a `slack` webhook gets `{"text": …}`. Within `cooldown_secs` (default 300) a stream alerts again only for a worse state, and a problem the cooldown held back after a recovery goes out when the cooldown ends. Pausing sends nothing, and a resumed stream starts over. Changes from the TUI's keys and the HTTP API alert as observations do. `--demo` sends nothing. Each webhook has its own queue, so a dead one holds up no other. With `--headless`, a delivery that fails three times prints one line on stderr. The TUI shows each webhook's newest failure in red above its help line until an alert to that webhook is delivered, and `GET /v1/status` counts each webhook's deliveries and failures. When maek stops (`q` in the TUI, SIGINT or SIGTERM in headless), it still delivers what is queued, but starts no attempt more than 5 s after stopping, so it waits at most 10 s. No body, and no line maek prints, holds a password or more of a webhook URL than its scheme, host and port.
 
 ## Sub-features
 
@@ -13,6 +13,8 @@ With `[alerts]` and at least one `[[alerts.webhooks]]` in the config, maek POSTs
 - `alerts-no-credentials` names a stream by its credential-free id in every body.
 - `alerts-stop` delivers the alerts still queued when maek stops, and gives up on a dead webhook 5 s after the stop, reporting each alert it did not deliver. A dead webhook delays no alert to another.
 - `alerts-delivery-failure` prints `alert to http://127.0.0.1:<port> failed after 3 attempts: connection refused` on headless stderr, with nothing else of the URL.
+- `alerts-tui-notice` shows ` alert to http://127.0.0.1:<port> failed: connection refused (<n> failed)` in red above the TUI's help line, `<n>` counting that webhook's failed alerts since startup, and removes it once an alert to that webhook is delivered (`features/tui.md`, `tui-notices`).
+- `alerts-status` lists each webhook in `GET /v1/status` as `{host, sent, failed, last_error}`, with the scheme, host and port only (`features/api.md`, `api-status`).
 - `alerts-demo` sends nothing with `--demo`, even when the config has webhooks.
 - `alerts-config-errors` refuses at startup a webhook that is not `https://` or loopback `http://`, a bad `format`, a bad `notify` state, and `[alerts]` without webhooks, without printing the URL's path.
 
@@ -44,6 +46,7 @@ Preconditions:
   - Run `CFG=$(printf '[alerts]\nnotify = ["healthy"]\n' | maekctl config bad-notify); maekctl cli bad-notify --secs 3 -- -c $CFG --headless rtp://127.0.0.1:$(maekctl port)`. `` line 2, column 11: unknown variant `healthy`, expected one of `degraded`, `unmeasured`, `down` ``.
   - Run `CFG=$(printf '[alerts]\ncooldown_secs = 60\n' | maekctl config no-hooks); maekctl cli no-hooks --secs 3 -- -c $CFG --headless rtp://127.0.0.1:$(maekctl port)`. `line 1, column 1: [alerts] needs at least one [[alerts.webhooks]]`.
   - Run `grep -c hook-secret target/verify/current/evidence/bad-url.stderr target/verify/current/evidence/swapped.stderr`. It prints `0` for each.
+- **Failure in the TUI.** The TUI recipe **Alert failure notice, and clearing it** in `features/tui.md` shows `alert to http://127.0.0.1:9665 failed: connection refused (1 failed)`, then `(2 failed)`, then no notice once the recovery alert reached a sink on that port. `GET /v1/status` in `features/api.md` **Alert deliveries** counts the same.
 - **Finish.** Run `maekctl cleanup`. Run `pgrep -af "$PWD/target/debug/maek"`. It prints nothing once every `maekctl cli` run has reached its `--secs`.
 
 ## Gotchas
@@ -53,5 +56,4 @@ Preconditions:
 - With the default `cooldown_secs = 300`, a stream that recovers and fails again within 5 minutes sends its second problem only when the cooldown ends. Use `cooldown_secs = 0` to see every problem and recovery at once.
 - A failed delivery takes 3 s or more to report (1 s and 2 s between attempts, 5 s timeout each), so give `--secs` that much after the alert.
 - `maekctl cli --secs` stops maek with SIGTERM, and maek may then take up to 10 s to deliver what is queued. maekctl sends SIGKILL only 12 s after the SIGTERM, so a run can last `--secs` plus 10 s.
-- The TUI never shows a failed delivery. Use `--headless` to see one.
 - Each webhook has its own queue, so the sink can log one webhook's POST before another's for the same alert.

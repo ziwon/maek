@@ -1,6 +1,6 @@
 # History
 
-maek records every health change in a SQLite file, `$XDG_STATE_HOME/maek/history.sqlite3` (or `~/.local/state/maek/history.sqlite3`), as one session per run. `maek history` reads it back as one row per stream: time down and incidents over the last 24 hours, 7 days and 30 days, and the last incident in UTC. A health lasts until the stream's next change in the same session, or until the session was last seen, so time with maek stopped is never counted. DOWN counts down and unmeasured time. An incident is an entry into degraded, unmeasured or down from healthy or from a session start, and a pause is neither downtime nor an incident. `--no-history` and `history = false` turn recording off, `history_path` moves the file, and `--demo` never writes it. The file never holds a password.
+maek records every health change in a SQLite file, `$XDG_STATE_HOME/maek/history.sqlite3` (or `~/.local/state/maek/history.sqlite3`), as one session per run. `maek history` reads it back as one row per stream: time down and incidents over the last 24 hours, 7 days and 30 days, and the last incident in UTC. A health lasts until the stream's next change in the same session, or until the session was last seen, so time with maek stopped is never counted. DOWN counts down and unmeasured time. An incident is an entry into degraded, unmeasured or down from healthy or from a session start, and a pause is neither downtime nor an incident. `--no-history` and `history = false` turn recording off, `history_path` moves the file, and `--demo` never writes it. The TUI's History view and `GET /v1/history` show the same numbers while maek runs, and the TUI shows in red when history stopped. The file never holds a password.
 
 ## Sub-features
 
@@ -11,13 +11,15 @@ maek records every health change in a SQLite file, `$XDG_STATE_HOME/maek/history
 - `history-runtime` records streams added and paused or resumed through the API or the TUI. An added stream gets its `stream` row with its name, and pause and resume rows have detail `operator`.
 - `history-off` writes nothing with `--no-history` or `history = false`, and `history-demo` writes nothing with `--demo`.
 - `history-no-file` makes `maek history` with no file print `no history at <path>; maek records it while it monitors` on stderr and exit 0.
-- `history-error` prints `history stopped: cannot open <path>: …` once on stderr in headless when the file cannot be opened or written, and keeps monitoring. The TUI prints it after it exits.
+- `history-error` prints `history stopped: cannot open <path>: …` once on stderr in headless when the file cannot be opened or written, and keeps monitoring. The TUI shows it in red above the help line while it runs, and prints it after it exits. `GET /v1/status` carries it as `history.error`.
+- `history-live` makes the TUI's History view (`features/tui.md`, `tui-history`) and `GET /v1/history` (`features/api.md`, `api-history`) read the file while maek writes it. Each read first records that the session is running, so the current health counts until the read, and a `maek history` run right after shows the same numbers.
 - `history-no-credentials` stores streams by credential-free id only.
 
 ## How to get to it (user POV)
 
 - Run maek as usual (TUI or `--headless`). History is on by default.
 - Run `maek history`, `maek history --csv`, or `maek history --db PATH`.
+- Press `4` in the TUI, or `GET /v1/history` with `--listen`.
 - Config keys `history = false` and `history_path = "…"`, and the flag `--no-history`.
 
 ## Driving it with maekctl
@@ -43,6 +45,8 @@ Preconditions:
 - **Runtime changes through the API.** Run headless with `--listen 127.0.0.1:$L` on `rtp://127.0.0.1:$P` in the background, as `features/api.md` does. Then `POST /v1/streams` `{"url": "rtp://127.0.0.1:$Q", "name": "added"}` (`201`), `POST …/pause` (`200`) and `…/resume` (`200`) for the first stream. `maekctl db api` lists the stream row `rtp://127.0.0.1:47641 | added` and the rows `healthy | paused | operator` and `paused | unknown | operator`. `maek history` lists `added` and the paused stream with `0s` and `0`.
 - **Runtime changes in the TUI.** Run `maekctl tui start -- --interval 0.5 rtp://127.0.0.1:$P`, `maekctl tui wait '1 ● healthy'`, `maekctl tui keys p`, `maekctl tui wait paused`, `maekctl tui keys p`, `maekctl tui wait '1 ● healthy'`, `maekctl tui keys q`. `maekctl tui status` is `exited 0`, and `maekctl db tui` shows a new session with `healthy | paused | operator` and `paused | unknown | operator`, and a `last_seen_ms` after its last row.
 - **A file that cannot be opened.** Run `CFG=$(printf 'history_path = "/proc/maek-cannot-write/history.sqlite3"\n\n[[streams]]\nurl = "rtp://127.0.0.1:%s"\n' $P | maekctl config badpath); maekctl cli badpath --secs 3 -- -c "$CFG" --headless --interval 0.5`. stdout keeps its `healthy` lines, and stderr is the single line `history stopped: cannot open /proc/maek-cannot-write/history.sqlite3: No such file or directory (os error 2)`.
+- **Read while maek runs.** The TUI recipe **History of a stream that stops** in `features/tui.md` reads the same file from the History view, `maek history`, and `GET /v1/history` within a second, and all three show `12s` and `1` incident. `maekctl db rtp-history` then lists `last_seen_ms` past the last change (`1795859416047`, 22.5 s after `healthy | unmeasured` at `1795859393498`), set by the reads while History was open.
+- **Stopped, in the TUI.** The TUI recipe **History stopped notice** in `features/tui.md` shows the `history stopped: …` line from **A file that cannot be opened** in red while maek runs.
 - **Finish.** Run `maekctl cleanup`.
 
 ## Gotchas
