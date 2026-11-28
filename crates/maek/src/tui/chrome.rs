@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use maek_core::health::Health;
+use maek_core::health::{Health, Thresholds};
 use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::text::{Line, Span};
@@ -289,6 +289,8 @@ pub struct Metric {
     unit: &'static str,
     decimals: usize,
     read: fn(&Sample) -> Option<f64>,
+    /// Where the metric makes a stream a problem, if it ever does.
+    limit: fn(&Thresholds) -> Option<f64>,
 }
 
 pub const BITRATE: Metric = Metric {
@@ -296,24 +298,28 @@ pub const BITRATE: Metric = Metric {
     unit: " kbps",
     decimals: 0,
     read: |sample| Some(sample.bitrate_kbps),
+    limit: |_| None,
 };
 pub const LOSS: Metric = Metric {
     name: "loss",
     unit: "%",
     decimals: 1,
     read: |sample| Some(sample.loss_pct),
+    limit: |limits| Some(limits.loss_down_pct),
 };
 pub const JITTER: Metric = Metric {
     name: "jitter",
     unit: " ms",
     decimals: 1,
     read: |sample| Some(sample.jitter_ms),
+    limit: |limits| Some(limits.jitter_degraded_ms),
 };
 pub const FPS: Metric = Metric {
     name: "fps",
     unit: "",
     decimals: 0,
     read: |sample| sample.fps,
+    limit: |_| None,
 };
 
 impl Metric {
@@ -322,6 +328,13 @@ impl Metric {
             Observation::Measured(sample) => (self.read)(sample),
             _ => None,
         }
+    }
+
+    /// The top of a chart of `values`: the largest of them, but no less
+    /// than the metric's limit, so that a bar's height says how close the
+    /// stream is to trouble, or with no limit no less than one unit.
+    pub fn top(&self, limits: &Thresholds, values: impl Iterator<Item = f64>) -> f64 {
+        values.fold((self.limit)(limits).unwrap_or(1.0), f64::max)
     }
 
     pub fn latest(&self, stream: &StreamState) -> Option<f64> {

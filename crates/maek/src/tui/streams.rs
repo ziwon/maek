@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::time::SystemTime;
 
-use maek_core::health::Health;
+use maek_core::health::{Health, Thresholds};
 use maek_core::model::Observation;
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::Frame;
@@ -128,10 +128,10 @@ pub fn render(
 ) {
     let streams = monitor.streams();
     let order = order(streams, sort);
-    let down_pct = monitor.thresholds().loss_down_pct;
+    let limits = monitor.thresholds();
     let rows: Vec<Vec<Span>> = order
         .iter()
-        .map(|&i| row(&streams[i], now, down_pct, theme))
+        .map(|&i| row(&streams[i], now, limits, theme))
         .collect();
     let selected_row = order.iter().position(|&i| i == selected);
     let keeps = rows.len().min(STRIP_KEEPS) as u16;
@@ -154,12 +154,17 @@ pub fn render(
             height: STRIP,
             ..below
         };
-        render_strip(frame, area, &streams[selected], now, theme);
+        render_strip(frame, area, &streams[selected], now, limits, theme);
     }
 }
 
 /// The stream's cells, all in the style of its health.
-fn row(stream: &StreamState, now: SystemTime, down_pct: f64, theme: Theme) -> Vec<Span<'static>> {
+fn row(
+    stream: &StreamState,
+    now: SystemTime,
+    limits: &Thresholds,
+    theme: Theme,
+) -> Vec<Span<'static>> {
     let mut info = chrome::reason(stream).unwrap_or_else(|| stream.spec.id.to_string());
     if !stream.spec.tls_verify {
         info = format!("{UNVERIFIED}  {info}");
@@ -172,10 +177,10 @@ fn row(stream: &StreamState, now: SystemTime, down_pct: f64, theme: Theme) -> Ve
         chrome::health_duration(stream.since, now),
         measured(&BITRATE),
         measured(&LOSS),
-        loss_bar(LOSS.latest(stream), down_pct),
+        loss_bar(LOSS.latest(stream), limits.loss_down_pct),
         measured(&JITTER),
         measured(&FPS),
-        trend(stream),
+        trend(stream, limits),
         info,
     ]
     .map(|text| Span::styled(text, style))
@@ -208,20 +213,20 @@ fn recent(stream: &StreamState, width: usize) -> impl Iterator<Item = &Observati
     history.iter().skip(history.len().saturating_sub(width))
 }
 
-/// The highest value of `metric` in the stream's history, but never less
-/// than one unit, so that a stream with almost no loss draws low bars.
-fn peak(stream: &StreamState, metric: &Metric) -> f64 {
+/// The top of a chart of `metric` over the stream's history, as Detail
+/// draws it, so that the strip and Detail agree.
+fn top(stream: &StreamState, metric: &Metric, limits: &Thresholds) -> f64 {
     let history = stream.history().iter();
-    history.filter_map(|o| metric.of(o)).fold(1.0, f64::max)
+    metric.top(limits, history.filter_map(|o| metric.of(o)))
 }
 
 /// The last `width` observations of `metric`, a bar each, scaled from zero
-/// to the stream's [`peak`]. A gap is an observation without a measurement.
-fn bars(stream: &StreamState, metric: &Metric, width: usize) -> String {
-    let peak = peak(stream, metric);
+/// to its [`top`]. A gap is an observation without a measurement.
+fn bars(stream: &StreamState, metric: &Metric, width: usize, limits: &Thresholds) -> String {
+    let top = top(stream, metric, limits);
     recent(stream, width)
         .map(|observation| match metric.of(observation) {
-            Some(value) => BARS[((value / peak * BARS.len() as f64) as usize).min(BARS.len() - 1)],
+            Some(value) => BARS[((value / top * BARS.len() as f64) as usize).min(BARS.len() - 1)],
             None => ' ',
         })
         .collect()
@@ -231,13 +236,13 @@ fn bars(stream: &StreamState, metric: &Metric, width: usize) -> String {
 /// within one bar level of each other, so a steady stream says nothing, and
 /// bars once they move more, so a dip shows. A gap is an observation without
 /// a measurement in both.
-fn trend(stream: &StreamState) -> String {
-    let level = peak(stream, &BITRATE) / BARS.len() as f64;
+fn trend(stream: &StreamState, limits: &Thresholds) -> String {
+    let level = top(stream, &BITRATE, limits) / BARS.len() as f64;
     let measured = recent(stream, TREND_WIDTH).filter_map(|o| BITRATE.of(o));
     let low = measured.clone().fold(f64::INFINITY, f64::min);
     let high = measured.fold(f64::NEG_INFINITY, f64::max);
     if high - low >= level {
-        return bars(stream, &BITRATE, TREND_WIDTH);
+        return bars(stream, &BITRATE, TREND_WIDTH, limits);
     }
     recent(stream, TREND_WIDTH)
         .map(|observation| match BITRATE.of(observation) {
@@ -255,6 +260,7 @@ fn render_strip(
     area: Rect,
     stream: &StreamState,
     now: SystemTime,
+    limits: &Thresholds,
     theme: Theme,
 ) {
     let [_, rule, title, charts] = Layout::vertical([Constraint::Length(1); 4]).areas(area);
@@ -296,7 +302,10 @@ fn render_strip(
         let chart = [
             Span::styled(format!("{lead}{} ", metric.name), theme.dim()),
             Span::styled(
-                format!("{:<TREND_WIDTH$}", bars(stream, metric, TREND_WIDTH)),
+                format!(
+                    "{:<TREND_WIDTH$}",
+                    bars(stream, metric, TREND_WIDTH, limits)
+                ),
                 style,
             ),
             Span::styled(format!(" {latest:<width$}"), style),
