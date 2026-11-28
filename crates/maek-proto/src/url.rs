@@ -5,6 +5,7 @@
 //! by accident.
 
 use std::fmt;
+use std::ops::Range;
 
 use thiserror::Error;
 
@@ -119,12 +120,34 @@ impl StreamUrl {
     }
 }
 
-/// Removes `user:password@` from a URL. Text that is not a URL is returned
-/// unchanged.
+/// Removes `user:password@` from a URL, so the result is safe to show, log or
+/// store. A well-formed URL keeps everything else exactly as written.
+///
+/// Malformed text never keeps its userinfo either. When the authority before
+/// the first `/`, `?` or `#` does not read as `host[:port]` or
+/// `[ipv6][:port]` and an `@` follows, as when a password holds an unescaped
+/// `/`, everything up to the last `@` is userinfo. Text without a valid
+/// `scheme://` has everything up to and including its last `@` replaced by
+/// `***@`. Text with no `@` is returned unchanged.
 pub fn redact(url: &str) -> String {
     match Parts::split(url) {
         Some(parts) => format!("{}://{}{}", parts.scheme, parts.host_port, parts.rest),
-        None => url.to_owned(),
+        None => match url.rsplit_once('@') {
+            Some((_, after)) => format!("***@{after}"),
+            None => url.to_owned(),
+        },
+    }
+}
+
+/// Where in `url` the userinfo is that [`redact`] hides, up to but not
+/// including the `@` that ends it.
+pub fn user_info(url: &str) -> Option<Range<usize>> {
+    match Parts::split(url) {
+        Some(parts) => parts.user_info.map(|info| {
+            let start = parts.scheme.len() + "://".len();
+            start..start + info.len()
+        }),
+        None => url.rfind('@').map(|at| 0..at),
     }
 }
 
@@ -139,19 +162,66 @@ struct Parts<'a> {
 impl<'a> Parts<'a> {
     fn split(url: &'a str) -> Option<Self> {
         let (scheme, after) = url.split_once("://")?;
-        let authority_end = after.find(['/', '?', '#']).unwrap_or(after.len());
-        let (authority, rest) = after.split_at(authority_end);
+        if !is_scheme(scheme) {
+            return None;
+        }
+        let (authority, rest) = split_authority(after);
         let (user_info, host_port) = match authority.rsplit_once('@') {
             Some((user_info, host_port)) => (Some(user_info), host_port),
             None => (None, authority),
         };
-        Some(Self {
+        let parts = Self {
             scheme,
             user_info,
             host_port,
             rest,
+        };
+        if is_host_port(host_port) {
+            return Some(parts);
+        }
+        Some(match after.rsplit_once('@') {
+            Some((user_info, after)) => {
+                let (host_port, rest) = split_authority(after);
+                Self {
+                    user_info: Some(user_info),
+                    host_port,
+                    rest,
+                    ..parts
+                }
+            }
+            None => parts,
         })
     }
+}
+
+/// Splits what follows `://` into the authority and the path, query and
+/// fragment.
+fn split_authority(after: &str) -> (&str, &str) {
+    after.split_at(after.find(['/', '?', '#']).unwrap_or(after.len()))
+}
+
+/// Whether `text` is a URL scheme: a letter, then letters, digits, `+`, `-`
+/// or `.`.
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// Whether `text` reads as `host[:port]` or `[ipv6][:port]`, where the host
+/// may be empty and the port is digits.
+fn is_host_port(text: &str) -> bool {
+    let port = match text.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']').map(|(_, port)| port),
+        None => Some(text.find(':').map_or("", |colon| &text[colon..])),
+    };
+    port.is_some_and(|port| {
+        port.is_empty()
+            || port
+                .strip_prefix(':')
+                .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn split_host_port(host_port: &str) -> Result<(&str, Option<u16>), UrlError> {

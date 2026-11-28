@@ -79,24 +79,25 @@ fn masked(input: &str) -> String {
         .collect()
 }
 
-/// Where `url` holds the password of `user:password@`. Until `@` or `/`
-/// follows the host part, the text after its `:` may be a password still
-/// being typed rather than a port, so it counts too. An `rtp://` URL carries
-/// no password, so its port always shows.
+/// Where `url` holds the password of the userinfo that `redact` hides. Until
+/// `@` or `/` follows the host part, the text after its `:` may be a password
+/// still being typed rather than a port, so it counts too. An `rtp://` URL
+/// carries no password, so its port always shows.
 fn secret(url: &str) -> Range<usize> {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return 0..0;
+    let after_colon = |part: Range<usize>| {
+        url[part.clone()]
+            .find(':')
+            .map_or(0..0, |colon| part.start + colon + 1..part.end)
     };
-    let start = scheme.len() + "://".len();
-    let end = rest.find(['/', '?', '#']);
-    let authority = &rest[..end.unwrap_or(rest.len())];
-    let after_colon = |part: &str| {
-        part.find(':')
-            .map_or(0..0, |colon| start + colon + 1..start + part.len())
-    };
-    match authority.rsplit_once('@') {
-        Some((user_info, _)) => after_colon(user_info),
-        None if end.is_none() && !scheme.eq_ignore_ascii_case("rtp") => after_colon(authority),
-        None => 0..0,
+    if let Some(user_info) = maek_proto::url::user_info(url) {
+        return after_colon(user_info);
+    }
+    match url.split_once("://") {
+        Some((scheme, rest))
+            if !rest.contains(['/', '?', '#']) && !scheme.eq_ignore_ascii_case("rtp") =>
+        {
+            after_colon(scheme.len() + "://".len()..url.len())
+        }
+        _ => 0..0,
     }
 }
