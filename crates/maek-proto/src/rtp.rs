@@ -64,6 +64,19 @@ impl<'a> Packet<'a> {
             payload: data.get(start..end).ok_or(RtpError::Truncated)?,
         })
     }
+
+    /// The SSRC and sequence number, from the fixed header alone, so that
+    /// the first 12 bytes of a datagram are enough. `None` when they are not
+    /// an RTP version 2 header.
+    pub fn ssrc_and_sequence(header: &[u8]) -> Option<(u32, u16)> {
+        let header = header.first_chunk::<12>()?;
+        (header[0] >> 6 == 2).then(|| {
+            (
+                u32::from_be_bytes([header[8], header[9], header[10], header[11]]),
+                u16::from_be_bytes([header[2], header[3]]),
+            )
+        })
+    }
 }
 
 /// A forward jump larger than this is not loss but a new sequence space.
@@ -252,6 +265,18 @@ mod tests {
                 payload: b"payload",
             })
         );
+    }
+
+    #[test]
+    fn reads_ssrc_and_sequence_from_the_fixed_header_alone() {
+        // V=2, P=1, X=1, CC=2, with none of what those flags announce.
+        let data = header(0x80 | 0x20 | 0x10 | 2, 33);
+        assert_eq!(
+            Packet::ssrc_and_sequence(&data),
+            Some((0x0102_0304, 0x1234))
+        );
+        assert_eq!(Packet::ssrc_and_sequence(&header(0x40, 96)), None);
+        assert_eq!(Packet::ssrc_and_sequence(&data[..11]), None);
     }
 
     #[test]
