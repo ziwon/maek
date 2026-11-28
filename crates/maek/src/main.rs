@@ -5,13 +5,13 @@ mod tui;
 
 use std::io::{self, Write as _};
 use std::net::IpAddr;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use maek_core::health::Health;
 use maek_core::model::{Observation, StreamSpec};
-use maek_core::monitor::{Monitor, StreamState};
+use maek_core::monitor::Monitor;
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::cli::Cli;
@@ -51,7 +51,7 @@ fn main() -> Result<()> {
     };
 
     if cli.headless {
-        run_headless(&mut monitor, source)
+        run_headless(&mut monitor, source, cli.events)
     } else {
         tui::run(&mut monitor, source)
     }
@@ -109,15 +109,31 @@ fn demo_streams() -> Vec<StreamSpec> {
     .collect()
 }
 
-/// Prints one line per observation until stdout closes.
-fn run_headless(monitor: &mut Monitor, mut source: Source) -> Result<()> {
+fn run_headless(monitor: &mut Monitor, mut source: Source, events: bool) -> Result<()> {
     let mut stdout = io::stdout().lock();
     loop {
         for (id, observation) in source.drain() {
-            let Some((stream, _)) = monitor.record(&id, observation, SystemTime::now()) else {
+            let Some((stream, change)) = monitor.record(&id, observation, SystemTime::now()) else {
                 continue;
             };
-            if writeln!(stdout, "{}", headless_line(stream)).is_err() {
+            let name = &stream.spec.name;
+            let line = if events {
+                let Some(change) = change else { continue };
+                format!(
+                    "{} {name} {} -> {} {}",
+                    utc_timestamp(change.at),
+                    health_name(change.from),
+                    health_name(change.to),
+                    detail(change.cause)
+                )
+            } else {
+                format!(
+                    "{name} {} {}",
+                    health_name(stream.health),
+                    detail(observation)
+                )
+            };
+            if writeln!(stdout, "{line}").is_err() {
                 return Ok(());
             }
         }
@@ -125,17 +141,19 @@ fn run_headless(monitor: &mut Monitor, mut source: Source) -> Result<()> {
     }
 }
 
-fn headless_line(stream: &StreamState) -> String {
-    let health = match stream.health {
+fn health_name(health: Health) -> &'static str {
+    match health {
         Health::Unknown => "unknown",
         Health::Healthy => "healthy",
         Health::Degraded => "degraded",
         Health::Unmeasured => "unmeasured",
         Health::Down => "down",
-    };
-    let detail = match stream.latest() {
-        None => String::new(),
-        Some(Observation::Measured(sample)) => {
+    }
+}
+
+fn detail(observation: Observation) -> String {
+    match observation {
+        Observation::Measured(sample) => {
             let fps = sample
                 .fps
                 .map_or_else(String::new, |fps| format!(" fps={fps:.1}"));
@@ -144,8 +162,63 @@ fn headless_line(stream: &StreamState) -> String {
                 sample.bitrate_kbps, sample.loss_pct, sample.jitter_ms
             )
         }
-        Some(Observation::Unmeasured(reason)) => reason.to_string(),
-        Some(Observation::Unreachable(reason)) => reason.to_string(),
+        Observation::Unmeasured(reason) => reason.to_string(),
+        Observation::Unreachable(reason) => reason.to_string(),
+    }
+}
+
+fn utc_timestamp(at: SystemTime) -> String {
+    let nanos = match at.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
     };
-    format!("{} {health} {detail}", stream.spec.name)
+    let seconds = nanos.div_euclid(1_000_000_000);
+    let days = seconds.div_euclid(86_400);
+
+    // The Gregorian leap-year pattern repeats every 146097 days.
+    let mut year = 1970 + 400 * days.div_euclid(146_097);
+    let mut day = days.rem_euclid(146_097);
+    let february = loop {
+        let leap = i128::from(year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+        if day < 365 + leap {
+            break 28 + leap;
+        }
+        day -= 365 + leap;
+        year += 1;
+    };
+    let mut month = 1;
+    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if day < length {
+            break;
+        }
+        day -= length;
+        month += 1;
+    }
+    let day = day + 1;
+    let time = seconds.rem_euclid(86_400);
+    let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_timestamps_use_whole_utc_seconds() {
+        assert_eq!(
+            utc_timestamp(UNIX_EPOCH - Duration::from_millis(1)),
+            "1969-12-31T23:59:59Z"
+        );
+        for (seconds, expected) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_827_696, "2000-02-29T12:34:56Z"),
+            (4_107_542_400, "2100-03-01T00:00:00Z"),
+        ] {
+            assert_eq!(
+                utc_timestamp(UNIX_EPOCH + Duration::from_secs(seconds)),
+                expected
+            );
+        }
+    }
 }

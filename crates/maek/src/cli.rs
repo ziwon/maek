@@ -23,6 +23,10 @@ pub struct Cli {
     #[arg(long)]
     pub headless: bool,
 
+    /// With --headless, print a timestamped line only when a stream's health changes
+    #[arg(long, requires = "headless")]
+    pub events: bool,
+
     /// Time between observations of a stream [default: 1, or the config's]
     #[arg(short, long, value_name = "SECONDS")]
     pub interval: Option<f64>,

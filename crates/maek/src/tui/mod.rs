@@ -32,10 +32,11 @@ fn event_loop(
 ) -> Result<()> {
     let mut selection = TableState::default().with_selected(Some(0));
     loop {
+        let now = SystemTime::now();
         for (id, observation) in source.drain() {
-            monitor.record(&id, observation, SystemTime::now());
+            monitor.record(&id, observation, now);
         }
-        terminal.draw(|frame| draw(frame, monitor, &mut selection))?;
+        terminal.draw(|frame| draw(frame, monitor, &mut selection, now))?;
 
         if !event::poll(POLL_PERIOD)? {
             continue;
@@ -56,7 +57,7 @@ fn event_loop(
     }
 }
 
-fn draw(frame: &mut Frame, monitor: &Monitor, selection: &mut TableState) {
+fn draw(frame: &mut Frame, monitor: &Monitor, selection: &mut TableState, now: SystemTime) {
     let [summary_area, table_area, help_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -65,7 +66,7 @@ fn draw(frame: &mut Frame, monitor: &Monitor, selection: &mut TableState) {
     .areas(frame.area());
 
     frame.render_widget(summary(monitor), summary_area);
-    frame.render_stateful_widget(table(monitor), table_area, selection);
+    frame.render_stateful_widget(table(monitor, now), table_area, selection);
     frame.render_widget(
         Line::styled(" q quit   ↑/↓ select", Style::new().fg(Color::DarkGray)),
         help_area,
@@ -118,28 +119,32 @@ fn summary(monitor: &Monitor) -> Line<'static> {
     Line::from(spans)
 }
 
-fn table(monitor: &Monitor) -> Table<'static> {
+fn table(monitor: &Monitor, now: SystemTime) -> Table<'static> {
     let header = Row::new([
-        "STATE", "NAME", "BITRATE", "LOSS", "JITTER", "FPS", "TREND", "INFO",
+        "STATE", "NAME", "FOR", "BITRATE", "LOSS", "JITTER", "FPS", "TREND", "INFO",
     ])
     .style(Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
     let widths = [
-        Constraint::Length(13),
+        Constraint::Length(12),
         Constraint::Length(18),
+        Constraint::Length(8),
         Constraint::Length(10),
-        Constraint::Length(7),
+        Constraint::Length(6),
         Constraint::Length(8),
         Constraint::Length(5),
         Constraint::Length(TREND_WIDTH as u16),
         Constraint::Min(10),
     ];
-    Table::new(monitor.streams().iter().map(row), widths)
-        .header(header)
-        .column_spacing(2)
-        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+    Table::new(
+        monitor.streams().iter().map(|stream| row(stream, now)),
+        widths,
+    )
+    .header(header)
+    .column_spacing(2)
+    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
 }
 
-fn row(stream: &StreamState) -> Row<'static> {
+fn row(stream: &StreamState, now: SystemTime) -> Row<'static> {
     let dash = || "—".to_owned();
     let (bitrate, loss, jitter, fps, info) = match stream.latest() {
         Some(Observation::Measured(sample)) => (
@@ -161,6 +166,7 @@ fn row(stream: &StreamState) -> Row<'static> {
     Row::new([
         Cell::new(label(stream.health)).style(health_style),
         Cell::new(stream.spec.name.clone()),
+        Cell::new(health_duration(stream.since, now)),
         Cell::new(bitrate),
         Cell::new(loss),
         Cell::new(jitter),
@@ -168,6 +174,21 @@ fn row(stream: &StreamState) -> Row<'static> {
         Cell::new(trend(stream)).style(health_style),
         Cell::new(info).style(Style::new().fg(Color::DarkGray)),
     ])
+}
+
+fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
+    let Some(since) = since else {
+        return "—".into();
+    };
+    let seconds = now.duration_since(since).unwrap_or_default().as_secs();
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{minutes}m"),
+        3600..=86399 => format!("{hours}h{:02}m", minutes % 60),
+        _ => format!("{}d{:02}h", hours / 24, hours % 24),
+    }
 }
 
 const TREND_WIDTH: usize = 20;
@@ -199,7 +220,7 @@ fn trend(stream: &StreamState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use maek_core::health::Thresholds;
     use maek_core::model::{Sample, StreamSpec, Unreachable};
@@ -231,11 +252,11 @@ mod tests {
         )
     }
 
-    fn render(monitor: &Monitor) -> Vec<String> {
+    fn render(monitor: &Monitor, now: SystemTime) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(120, 6)).unwrap();
         let mut selection = TableState::default();
         terminal
-            .draw(|frame| draw(frame, monitor, &mut selection))
+            .draw(|frame| draw(frame, monitor, &mut selection, now))
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height)
@@ -262,7 +283,7 @@ mod tests {
             UNIX_EPOCH,
         );
 
-        let lines = render(&monitor);
+        let lines = render(&monitor, UNIX_EPOCH);
         let line = |needle: &str| {
             lines
                 .iter()
@@ -297,11 +318,37 @@ mod tests {
     }
 
     #[test]
+    fn for_column_shows_time_in_current_health() {
+        let mut monitor = monitor();
+        let id = monitor.streams()[0].spec.id.clone();
+        let start = UNIX_EPOCH + Duration::from_secs(1000);
+        monitor.record(&id, measured(4000.0, 0.1), start);
+        for (elapsed, expected) in [
+            (0, "0s"),
+            (12, "12s"),
+            (3 * 60, "3m"),
+            (2 * 3600 + 5 * 60, "2h05m"),
+            ((4 * 24 + 3) * 3600, "4d03h"),
+        ] {
+            let lines = render(&monitor, start + Duration::from_secs(elapsed));
+            let column = lines[1].find("FOR").unwrap();
+            let cell = |line: &str| {
+                line.chars()
+                    .skip(column)
+                    .take_while(|&c| c != ' ')
+                    .collect::<String>()
+            };
+            assert_eq!(cell(&lines[2]), expected);
+            assert_eq!(cell(&lines[3]), "—");
+        }
+    }
+
+    #[test]
     fn never_shows_credentials() {
         let mut monitor = monitor();
         let id = monitor.streams()[0].spec.id.clone();
         monitor.record(&id, measured(4000.0, 0.1), UNIX_EPOCH);
-        assert!(!render(&monitor).concat().contains("hunter2"));
+        assert!(!render(&monitor, UNIX_EPOCH).concat().contains("hunter2"));
     }
 
     #[test]
