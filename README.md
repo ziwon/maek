@@ -195,7 +195,7 @@ A `slack` webhook receives `{"text": "🔴 lobby is down (connection failed)
 since 04:05:06 UTC"}`, and later `{"text": "🟢 lobby recovered after 3m"}`.
 
 maek POSTs each alert with a 5 s timeout, and tries twice more, 1 s and 2 s
-later. Only a 2xx answer counts, and it follows no redirect. With
+later. Each webhook has its own queue, so a dead one delays no other. Only a 2xx answer counts, and it follows no redirect. With
 `--headless`, an alert that still fails prints one line on stderr, such as
 `alert to https://hooks.slack.com failed after 3 attempts: it answered 404`.
 The TUI does not show failures yet. When maek stops, it still sends the

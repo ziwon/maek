@@ -112,57 +112,64 @@ impl fmt::Debug for WebhookUrl {
     }
 }
 
-/// One request for the delivery thread.
-struct Job {
-    url: WebhookUrl,
-    body: String,
-}
-
 /// Turns the monitor's health changes into requests to every webhook.
 /// Without `[alerts]` in the config, it sends nothing.
 pub struct Alerts(Option<Sending>);
 
 struct Sending {
     alerter: Alerter,
-    webhooks: Vec<Webhook>,
-    jobs: Sender<Job>,
+    /// One per webhook, so a dead webhook never holds up another.
+    queues: Vec<Queue>,
     failures: Receiver<String>,
-    thread: JoinHandle<()>,
     /// Set when maek stops: no attempt starts after it.
     deadline: Arc<OnceLock<Instant>>,
 }
 
-/// Starts the delivery thread, unless there is nothing to alert on.
+/// The bodies waiting for one webhook, and the thread that POSTs them.
+struct Queue {
+    format: Format,
+    bodies: Sender<String>,
+    thread: JoinHandle<()>,
+}
+
+/// Starts a delivery thread per webhook, unless there is nothing to alert on.
 pub fn start(alerting: Option<Alerting>) -> Result<Alerts> {
     let Some(Alerting { rules, webhooks }) = alerting else {
         return Ok(Alerts(None));
     };
-    let (jobs, queue) = mpsc::channel();
     let (failed, failures) = mpsc::channel();
     let deadline = Arc::new(OnceLock::new());
-    let stop = Arc::clone(&deadline);
-    let thread = std::thread::Builder::new()
-        .name("alerts".into())
-        .spawn(move || {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(TIMEOUT))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .build()
-                .into();
-            for job in queue {
-                if let Err(failure) = deliver(&agent, &job, &stop) {
-                    let _ = failed.send(failure);
+    let mut queues = Vec::with_capacity(webhooks.len());
+    for Webhook { url, format } in webhooks {
+        let (bodies, queued) = mpsc::channel::<String>();
+        let failed = failed.clone();
+        let stop = Arc::clone(&deadline);
+        let thread = std::thread::Builder::new()
+            .name("alerts".into())
+            .spawn(move || {
+                let agent: ureq::Agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(TIMEOUT))
+                    .http_status_as_error(false)
+                    .max_redirects(0)
+                    .build()
+                    .into();
+                for body in queued {
+                    if let Err(failure) = deliver(&agent, &url, &body, &stop) {
+                        let _ = failed.send(failure);
+                    }
                 }
-            }
-        })
-        .context("cannot start the alerts thread")?;
+            })
+            .context("cannot start an alerts thread")?;
+        queues.push(Queue {
+            format,
+            bodies,
+            thread,
+        });
+    }
     Ok(Alerts(Some(Sending {
         alerter: Alerter::new(rules),
-        webhooks,
-        jobs,
+        queues,
         failures,
-        thread,
         deadline,
     })))
 }
@@ -176,11 +183,8 @@ impl Alerts {
         };
         for alert in sending.alerter.update(monitor, now) {
             let name = crate::api::name_of(monitor, &alert.transition.stream);
-            for webhook in &sending.webhooks {
-                let _ = sending.jobs.send(Job {
-                    url: webhook.url.clone(),
-                    body: body(webhook.format, &alert, name),
-                });
+            for queue in &sending.queues {
+                let _ = queue.bodies.send(body(queue.format, &alert, name));
             }
         }
         sending.failures.try_iter().collect()
@@ -196,17 +200,29 @@ impl Alerts {
             return failures;
         };
         let _ = sending.deadline.set(Instant::now() + GRACE);
-        drop(sending.jobs);
-        let _ = sending.thread.join();
+        // Dropping a queue's sender lets its thread end once it is empty.
+        let threads: Vec<JoinHandle<()>> = sending
+            .queues
+            .into_iter()
+            .map(|queue| queue.thread)
+            .collect();
+        for thread in threads {
+            let _ = thread.join();
+        }
         failures.extend(sending.failures.try_iter());
         failures
     }
 }
 
-/// POSTs the job, trying again after each wait in [`BACKOFF`] unless maek
-/// stops first. Only a 2xx answer counts, and a redirect is not followed, so
-/// the body goes nowhere but the webhook.
-fn deliver(agent: &ureq::Agent, job: &Job, stop: &OnceLock<Instant>) -> Result<(), String> {
+/// POSTs `body` to `url`, trying again after each wait in [`BACKOFF`] unless
+/// maek stops first. Only a 2xx answer counts, and a redirect is not
+/// followed, so the body goes nowhere but the webhook.
+fn deliver(
+    agent: &ureq::Agent,
+    url: &WebhookUrl,
+    body: &str,
+    stop: &OnceLock<Instant>,
+) -> Result<(), String> {
     let mut attempts = 0;
     let mut reason = String::new();
     for wait in iter::once(Duration::ZERO).chain(BACKOFF) {
@@ -215,16 +231,15 @@ fn deliver(agent: &ureq::Agent, job: &Job, stop: &OnceLock<Instant>) -> Result<(
         }
         attempts += 1;
         reason = match agent
-            .post(&job.url.url)
+            .post(&url.url)
             .content_type("application/json")
-            .send(&job.body)
+            .send(body)
         {
             Ok(response) if response.status().is_success() => return Ok(()),
             Ok(response) => format!("it answered {}", response.status().as_u16()),
             Err(error) => describe(&error),
         };
     }
-    let url = &job.url;
     Err(if attempts == 0 {
         format!("alert to {url} not sent: maek stopped first")
     } else if attempts < ATTEMPTS {
@@ -482,16 +497,25 @@ mod tests {
         );
     }
 
-    /// A monitor whose only stream has just gone down.
-    fn a_stream_down() -> Monitor {
-        let spec = StreamSpec::new("lobby", "rtsp://admin:secret@10.0.0.5/live");
-        let mut monitor = Monitor::new([spec.clone()], Thresholds::default());
-        monitor.record(
-            &spec.id,
-            Observation::Unreachable(Unreachable::Timeout),
-            SystemTime::now(),
-        );
+    /// A monitor whose streams, `lobby` first, have just gone down.
+    fn streams_down(names: &[&str]) -> Monitor {
+        let specs: Vec<StreamSpec> = names
+            .iter()
+            .map(|name| StreamSpec::new(*name, format!("rtsp://admin:secret@10.0.0.5/{name}")))
+            .collect();
+        let mut monitor = Monitor::new(specs.clone(), Thresholds::default());
+        for spec in specs {
+            monitor.record(
+                &spec.id,
+                Observation::Unreachable(Unreachable::Timeout),
+                SystemTime::now(),
+            );
+        }
         monitor
+    }
+
+    fn a_stream_down() -> Monitor {
+        streams_down(&["lobby"])
     }
 
     fn alerts_to(url: &str, format: Format) -> Alerts {
@@ -556,7 +580,7 @@ mod tests {
         assert_eq!(
             (&received["stream"], &received["name"], &received["kind"]),
             (
-                &json!("rtsp://10.0.0.5/live"),
+                &json!("rtsp://10.0.0.5/lobby"),
                 &json!("lobby"),
                 &json!("problem")
             )
@@ -591,26 +615,39 @@ mod tests {
     }
 
     #[test]
-    fn closing_delivers_what_is_still_queued() {
+    fn closing_delivers_what_is_queued_and_a_dead_webhook_holds_up_no_other() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
+        let started = Instant::now();
         let receiver = std::thread::spawn(move || {
             let mut request = server
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap()
                 .expect("the alert arrives");
+            let arrived = started.elapsed();
             let mut body = String::new();
             request.as_reader().read_to_string(&mut body).unwrap();
             request.respond(tiny_http::Response::empty(204)).unwrap();
-            body
+            (arrived, body)
         });
-        let alerts = alerts_to(&format!("http://127.0.0.1:{port}/hook"), Format::Slack);
-        assert_eq!(
-            alerts.close(&a_stream_down(), SystemTime::now()),
-            Vec::<String>::new()
+        let dead = closed_port();
+        let alerts = alerts_to_each(
+            &[
+                &format!("http://127.0.0.1:{dead}/hook"),
+                &format!("http://127.0.0.1:{port}/hook"),
+            ],
+            Format::Slack,
         );
         assert_eq!(
-            parsed(&receiver.join().unwrap())["text"]
+            alerts.close(&a_stream_down(), SystemTime::now()),
+            [format!(
+                "alert to http://127.0.0.1:{dead} failed after 3 attempts: connection refused"
+            )]
+        );
+        let (arrived, body) = receiver.join().unwrap();
+        assert!(arrived < Duration::from_secs(1), "{arrived:?}");
+        assert_eq!(
+            parsed(&body)["text"]
                 .as_str()
                 .map(|text| text.contains("lobby is down")),
             Some(true)
@@ -620,10 +657,12 @@ mod tests {
     #[test]
     fn closing_gives_up_on_a_dead_webhook_after_its_grace() {
         let port = closed_port();
-        let url = format!("http://127.0.0.1:{port}/hook/secret");
-        let alerts = alerts_to_each(&[&url, &url], Format::Json);
+        let alerts = alerts_to(
+            &format!("http://127.0.0.1:{port}/hook/secret"),
+            Format::Json,
+        );
         let started = Instant::now();
-        let failures = alerts.close(&a_stream_down(), SystemTime::now());
+        let failures = alerts.close(&streams_down(&["lobby", "dock"]), SystemTime::now());
         let waited = started.elapsed();
         assert_eq!(
             failures,
