@@ -48,14 +48,15 @@ The screen is made of three panels:
 
 - **Summary**, titled `maek`, with the time at the right, which in a replay
   is capture time. Its meter splits one row of cells among the streams in
-  proportion to their health: healthy, then degraded, unmeasured, down,
-  paused and unknown, each in its colour. Every health that has a stream
-  gets a cell at least, so one stream in trouble among a hundred still
-  shows. The counts in words are beside it. Under the meter are the sum of
-  the bitrates measured now and its trend over the last observations, a
-  line while it holds steady and bars once it moves, then `history on`,
-  `off` or `stopped`, and with alerts configured, `alerts <n> sent` and
-  `· <m> failed`.
+  proportion to their health: healthy in green, then degraded, unmeasured
+  and down in their colours, paused gray and unknown dim. Every health that
+  has a stream gets a cell at least, so one stream in trouble among a
+  hundred still shows. Beside it are the counts, each a bold number in its
+  health's colour. Under the meter are the sum of the bitrates measured now
+  and its trend over the last observations, a dim line while it holds steady
+  and bars in the accent colour once it moves, then `history on` in green,
+  `off`, or `stopped` in red, and with alerts configured, `alerts <n> sent`
+  and `· <m> failed` in red.
 - **Views**, which holds the current view. Its border names the views after
   their keys, with the active one bold, and at the right the Streams order,
   how far Events is scrolled, or the time History's numbers reach.
@@ -71,9 +72,11 @@ streams in each health and gives the total bitrate and the time instead.
 Which panels show depends only on the terminal's height and the number of
 streams, so nothing a view lists, and no notice, makes a panel come or go.
 
-Healthy streams recede so that the ones in trouble stand out. A healthy or
-unknown row is dim, a degraded, unmeasured or down row is in its health's
-colour, and a paused row is gray. The colours are the terminal's own named
+In the rows, healthy streams recede so that the ones in trouble stand out.
+A healthy or unknown row is dim, a degraded, unmeasured or down row is in
+its health's colour, and a paused row is gray. The Summary panel does the
+opposite, since it shows the whole site at a glance: a healthy site is
+green there. The colours are the terminal's own named
 colours, and every state keeps its symbol and word, so nothing depends on
 colour alone. With `NO_COLOR` set, maek draws no colour, only bold and dim:
 a cell of the meter for a stream in trouble shows its state's symbol (`▲`,
