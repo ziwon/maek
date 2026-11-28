@@ -4,11 +4,12 @@
 media streams are healthy, degraded or down, based on packets it actually
 measured.
 
-Status: early. Not yet supported: `rtsps://`.
+Status: early.
 
 | URL | What maek does |
 |---|---|
 | `rtsp://[user:password@]host[:port]/path` | Measures the first video track over interleaved TCP (default) or unicast UDP |
+| `rtsps://[user:password@]host[:port]/path` | The same over TLS, with RTP interleaved inside it ([RTSP over TLS](#rtsp-over-tls)) |
 | `rtp://group:port` | Joins the multicast group and measures the RTP it receives |
 | `rtp://local-address:port` | Listens on that local address, e.g. `rtp://0.0.0.0:5004` |
 
@@ -128,7 +129,7 @@ $ curl -s -X POST 127.0.0.1:7070/v1/streams/rtp%3A%2F%2F239.1.1.1%3A5004/pause
 | Request | Answer |
 |---|---|
 | `GET /v1/streams` | `200`, one object per stream: `id`, `name`, `health`, `since`, `paused`, and `latest`, which is `{bitrate_kbps, loss_pct, jitter_ms, fps}`, or `{reason}`, or `null` when the stream is paused or `unknown` |
-| `POST /v1/streams` with `{"url": "…", "name": "…", "transport": "udp"}`, `name` and `transport` optional | `201 {"id": "…"}`. `409` when the stream is already monitored, `422` when the command line would refuse the URL or an `rtp://` URL names a transport, `400` when the body is not that object |
+| `POST /v1/streams` with `{"url": "…", "name": "…", "transport": "udp", "tls_verify": false}`, all but `url` optional | `201 {"id": "…"}`. `409` when the stream is already monitored, `422` when the command line would refuse the URL, or the config its settings, such as a transport on `rtp://`, `400` when the body is not that object |
 | `DELETE /v1/streams/{id}` | `204`, or `404` |
 | `POST /v1/streams/{id}/pause` or `…/resume` | `200` with the stream. `404` for an unknown stream, `409` when it is already paused, or not paused |
 | `GET /v1/events?limit=N` | `200`, the `N` newest health changes, newest first (100 by default, at most 1000): `stream`, `name`, `from`, `to`, `at`, `cause` |
@@ -241,9 +242,9 @@ the gaps the camera made itself. Over UDP, the loss column also shows what
 the network lost on the way, which is what a viewer sees.
 
 - `transport = "udp"` or `"tcp"` in a `[[streams]]` entry sets one stream.
-- `--rtsp-transport udp` sets every RTSP stream that does not name its own:
-  URLs on the command line, config streams without `transport`, and streams
-  you add while maek runs.
+- `--rtsp-transport udp` sets every `rtsp://` stream that does not name its
+  own: URLs on the command line, config streams without `transport`, and
+  streams you add while maek runs.
 - `"transport": "udp"` in a `POST /v1/streams` body sets that one stream.
 
 Over UDP, maek takes RTP only from the camera's address. A camera that
@@ -251,6 +252,48 @@ refuses UDP reads `unmeasured setup refused`, and maek does not fall back
 to TCP. The camera must be able to send UDP to maek's address, so UDP does
 not work through NAT, or through a firewall that blocks it. An `rtp://`
 stream that names a transport is an error.
+
+## RTSP over TLS
+
+An `rtsps://` stream runs the same session as `rtsp://` inside TLS, on port
+322 unless the URL names another, with RTP interleaved on the TLS
+connection. UDP would need SRTP, which maek does not speak, so
+`transport = "udp"` on an `rtsps://` stream is an error, and
+`--rtsp-transport udp` leaves it on TCP.
+
+maek checks the server's certificate against the certificates the operating
+system trusts and against the host in the URL, so a private CA works once it
+is installed in the OS. When `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, maek
+trusts those certificates instead. A certificate maek does not trust reads
+`down certificate not trusted`, and a server that does not speak TLS reads
+`down TLS handshake failed`, after 5 s if it never answers. maek never falls
+back to plain RTSP.
+
+Most cameras ship a self-signed certificate. To accept any certificate a
+stream's server presents, use one of these:
+
+- `tls_verify = false` in its `[[streams]]` entry.
+- `--tls-insecure` for URLs on the command line and streams you add while
+  maek runs. Config streams keep verifying unless they set `tls_verify`.
+- `"tls_verify": false` in a `POST /v1/streams` body.
+
+```toml
+[[streams]]
+name = "gate"
+url = "rtsps://admin:secret@10.0.0.7/live"
+tls_verify = false          # rtsps:// only
+```
+
+Such a stream shows `TLS unverified` in the TUI's INFO column and on its
+Detail line, and `--headless` warns about each one when it starts:
+
+```console
+$ maek --headless --tls-insecure rtsps://127.0.0.1:16511/live
+warning: rtsps://127.0.0.1:16511/live: TLS unverified; maek accepts any certificate this server presents
+rtsps://127.0.0.1:16511/live healthy bitrate=1619kbps loss=0.00% jitter=0.1ms fps=26.0
+```
+
+`tls_verify` on a stream that is not `rtsps://` is an error.
 
 ## Finding streams to monitor
 
