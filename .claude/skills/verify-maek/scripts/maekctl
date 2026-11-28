@@ -110,6 +110,9 @@ cmd_build() {
   done
   cargo="$(find_cargo)" || die "no cargo >= 1.85 found (edition 2024); install via rustup"
   (cd "$ROOT" && "$cargo" build -p maek "${features[@]}")
+  # cargo leaves the binary alone when only sources outside this feature set
+  # changed; doctor's freshness check compares against every source.
+  touch "$BIN"
   "$BIN" --version
   echo "binary:   $BIN"
   echo "features: ${features[1]:-none}"
