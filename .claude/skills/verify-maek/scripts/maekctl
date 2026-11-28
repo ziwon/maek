@@ -46,7 +46,8 @@ usage: maekctl <command> [args]
   tui keys KEY...                     tmux send-keys (j, k, Down, Up, q, Escape, C-c)
   tui wait REGEX [SECS]               wait until the screen matches REGEX (default 10s)
   tui capture LABEL                   save evidence/LABEL.txt (plain) and LABEL.ansi (with styles)
-  tui selected LABEL                  print the line(s) of capture LABEL drawn in reverse video
+  tui selected LABEL                  print the line(s) of capture LABEL that start with the
+                                      selection bar ▌
   tui status                          print "running" or "exited <status>"
   tui stop                            kill the tmux server this run started
   fixture rtp NAME -- ARGS...         start scripts/rtp_send.py ARGS in the background
@@ -364,32 +365,9 @@ cmd_tui() {
       ;;
     selected)
       local label="${1:?usage: maekctl tui selected LABEL}"
-      [[ -f "$EV/$label.ansi" ]] || die "no capture $label; run 'maekctl tui capture $label' first"
-      python3 -I - "$EV/$label.ansi" <<'PY'
-import re, sys
-# Print "<line>: <text>" for every screen line drawn with reverse video (SGR 7),
-# which is how maek marks the selected row.
-sgr = re.compile(r"\x1b\[([0-9;]*)m")
-for number, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
-    reverse = hit = False
-    for match in sgr.finditer(line):
-        params = [int(p) if p else 0 for p in match.group(1).split(";")]
-        i = 0
-        while i < len(params):
-            code = params[i]
-            if code in (38, 48, 58):
-                i += 3 if params[i + 1:i + 2] == [5] else 5
-                continue
-            if code == 0:
-                reverse = False
-            elif code == 7:
-                reverse = hit = True
-            elif code == 27:
-                reverse = False
-            i += 1
-    if hit:
-        print(f"{number}: {sgr.sub('', line).rstrip()}")
-PY
+      [[ -f "$EV/$label.txt" ]] || die "no capture $label; run 'maekctl tui capture $label' first"
+      # maek marks the selected row with a bar in its first column.
+      grep -n '^▌' "$EV/$label.txt" | sed -E 's/^([0-9]+):/\1: /; s/[[:space:]]+$//' || true
       ;;
     status)
       tui_status
