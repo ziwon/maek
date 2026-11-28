@@ -22,15 +22,17 @@ usage: maekctl <command> [args]
 
   new                                 create a run, make it current, print its id and paths
   build [--features F]                cargo build -p maek with a Rust >= 1.89 toolchain; --features
-                                      capture builds `maek sense`, which links libpcap
+                                      capture builds `maek sense`, --capture and --capture-file,
+                                      which link libpcap
   doctor                              read-only health check of toolchain, binary and run
   port                                print a 127.0.0.1 port that is free for both TCP and UDP
   cert                                make this run's self-signed certificate for 127.0.0.1 and
                                       localhost (once, with openssl), print its .crt and .key paths
   config NAME                        write stdin to scratch/NAME.toml (mode 600), print its path;
                                       NAME=default writes the file maek reads with no arguments
-  pcap NAME [--noise-only]            write scripts/make_pcap.py's capture to scratch/NAME.pcap,
-                                      copy it to evidence, print its path
+  pcap NAME [--noise-only|--measure]  write scripts/make_pcap.py's capture to scratch/NAME.pcap,
+                                      copy it to evidence, print its path; --measure writes
+                                      streams to measure with --capture-file
   db LABEL [PATH]                     copy the history file (default: the one isolated maek
                                       writes) to evidence/LABEL.sqlite3 and print its rows to
                                       evidence/LABEL.rows.txt; with no file, list the state dir
@@ -225,7 +227,7 @@ cmd_config() {
 
 cmd_pcap() {
   load_run
-  local name="${1:?usage: maekctl pcap NAME [--noise-only]}"; shift
+  local name="${1:?usage: maekctl pcap NAME [--noise-only|--measure]}"; shift
   local path="$SCR/$name.pcap"
   python3 -I "$SCRIPTS/make_pcap.py" "$@" "$path" >&2
   cp "$path" "$EV/$name.pcap"
