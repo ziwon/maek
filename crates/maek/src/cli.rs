@@ -11,8 +11,9 @@ pub struct Cli {
     pub command: Option<Command>,
 
     /// Stream URLs to monitor, in addition to those in the config:
-    /// rtsp://[user:password@]host[:port]/path, or rtp://address:port to
-    /// listen for RTP on a multicast group or local address
+    /// rtsp://[user:password@]host[:port]/path, the same with rtsps:// for
+    /// RTSP over TLS, or rtp://address:port to listen for RTP on a multicast
+    /// group or local address
     pub urls: Vec<String>,
 
     /// Config file [default: ~/.config/maek/config.toml, if no URLs are given]
@@ -45,6 +46,11 @@ pub struct Cli {
     /// added while maek runs: tcp, or udp to measure loss on the network
     #[arg(long, value_name = "tcp|udp", default_value = "tcp")]
     pub rtsp_transport: RtspTransport,
+
+    /// Accept any certificate from the rtsps:// servers given on the command
+    /// line or added while maek runs, such as a camera's self-signed one
+    #[arg(long)]
+    pub tls_insecure: bool,
 
     /// Do not record health changes in the history file
     #[arg(long)]

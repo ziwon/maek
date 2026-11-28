@@ -233,7 +233,7 @@ impl Ui {
             (Prompt::Add { input, .. }, KeyCode::Enter) if input.trim().is_empty() => None,
             (Prompt::Add { input, .. }, KeyCode::Enter) => {
                 let (url, name) = prompt::stream(&input);
-                match source::add_stream(monitor, source, url, name, None, now) {
+                match source::add_stream(monitor, source, url, name, None, None, now) {
                     Ok(_) => {
                         self.selected = monitor.streams().len() - 1;
                         None

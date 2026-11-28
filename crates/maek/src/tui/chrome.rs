@@ -108,6 +108,9 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
     crate::short_duration(now.duration_since(since).unwrap_or_default())
 }
 
+/// Marks an `rtsps://` stream that accepts any certificate.
+pub const UNVERIFIED: &str = "TLS unverified";
+
 /// Why the stream's current observation has no measurement, if it has none.
 pub fn reason(stream: &StreamState) -> Option<String> {
     match crate::current(stream)? {

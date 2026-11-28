@@ -11,7 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{RenderDirection, Sparkline};
 
-use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric};
+use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 
 pub fn render(frame: &mut Frame, area: Rect, stream: &StreamState, now: SystemTime) {
     let [title, status, _, charts] = Layout::vertical([
@@ -47,6 +47,12 @@ pub fn render(frame: &mut Frame, area: Rect, stream: &StreamState, now: SystemTi
     ];
     if let Some(reason) = chrome::reason(stream) {
         status_line.push(Span::styled(format!("   {reason}"), health_style));
+    }
+    if !stream.spec.tls_verify {
+        status_line.push(Span::styled(
+            format!("   {UNVERIFIED}"),
+            Style::new().fg(Color::Yellow),
+        ));
     }
     frame.render_widget(Line::from(status_line), status);
 

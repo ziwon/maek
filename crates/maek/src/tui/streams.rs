@@ -11,7 +11,7 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Cell, Row, Table, TableState};
 
-use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric};
+use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 use super::cycle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,7 +121,10 @@ pub fn render(
 
 fn row(stream: &StreamState, now: SystemTime) -> Row<'static> {
     let health_style = Style::new().fg(chrome::color(stream.health));
-    let info = chrome::reason(stream).unwrap_or_else(|| stream.spec.id.to_string());
+    let mut info = chrome::reason(stream).unwrap_or_else(|| stream.spec.id.to_string());
+    if !stream.spec.tls_verify {
+        info = format!("{UNVERIFIED}  {info}");
+    }
     let measured = |metric: &Metric| Cell::new(metric.show(metric.latest(stream)));
     let row_style = match stream.health {
         Health::Paused => health_style,

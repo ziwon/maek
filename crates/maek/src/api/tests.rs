@@ -28,6 +28,13 @@ fn measured(loss_pct: f64, fps: Option<f64>) -> Observation {
 
 const LOBBY: &str = "/v1/streams/rtsp%3A%2F%2Fcam-1%2Flive";
 
+fn defaults(transport: RtspTransport, tls_verify: bool) -> crate::Defaults {
+    crate::Defaults {
+        transport,
+        tls_verify,
+    }
+}
+
 /// A front end on simulated streams that answers requests as its loop does.
 struct Front {
     monitor: Monitor,
@@ -44,7 +51,7 @@ impl Front {
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         let (client, requests) = connect();
         Self {
-            source: Source::demo(&specs, Duration::ZERO, RtspTransport::Tcp),
+            source: Source::demo(&specs, Duration::ZERO, defaults(RtspTransport::Tcp, true)),
             monitor,
             client,
             requests,
@@ -104,6 +111,7 @@ fn each_endpoint_parses_to_its_command() {
         url: "rtsp://cam/live".into(),
         name: name.map(String::from),
         transport: None,
+        tls_verify: None,
     };
     for (method, url, body, expected) in [
         ("GET", "/v1/streams", "", ApiCommand::ListStreams),
@@ -134,6 +142,18 @@ fn each_endpoint_parses_to_its_command() {
                 url: "rtsp://cam/live".into(),
                 name: None,
                 transport: Some(RtspTransport::Udp),
+                tls_verify: None,
+            },
+        ),
+        (
+            "POST",
+            "/v1/streams",
+            r#"{"url": "rtsps://cam/live", "tls_verify": false}"#,
+            ApiCommand::AddStream {
+                url: "rtsps://cam/live".into(),
+                name: None,
+                transport: None,
+                tls_verify: Some(false),
             },
         ),
         (
@@ -246,6 +266,7 @@ fn a_bad_body_is_rejected_without_repeating_it() {
         r#"{"url": "rtsp://admin:secret@cam/live", "name": 7}"#,
         r#"{"url": "rtsp://admin:secret@cam/live", "transport": "UDP"}"#,
         r#"{"url": "rtsp://admin:secret@cam/live", "transport": true}"#,
+        r#"{"url": "rtsps://admin:secret@cam/live", "tls_verify": "no"}"#,
     ] {
         let rejected = parse("POST", "/v1/streams", body.as_bytes()).unwrap_err();
         assert_eq!(rejected.status, 400, "{body}");
@@ -399,9 +420,9 @@ fn adding_a_stream_starts_it_and_never_repeats_its_password() {
             "rtsp://cam-9/live is already monitored",
         ),
         (
-            r#"{"url": "rtsps://admin:secret@cam-8/live"}"#,
+            r#"{"url": "rtsps://admin:secret@cam-8/live", "transport": "udp"}"#,
             422,
-            "rtsps://cam-8/live: rtsps:// (RTSP over TLS) is not supported yet",
+            "rtsps://cam-8/live: rtsps:// streams carry media inside TLS; UDP transport would need SRTP",
         ),
         (
             r#"{"url": "rtp://localhost:5004"}"#,
@@ -432,7 +453,7 @@ fn adding_a_stream_starts_it_and_never_repeats_its_password() {
 #[test]
 fn an_added_stream_gets_the_transport_it_names_or_the_default() {
     let mut front = Front::new([]);
-    front.source = Source::demo(&[], Duration::ZERO, RtspTransport::Udp);
+    front.source = Source::demo(&[], Duration::ZERO, defaults(RtspTransport::Udp, true));
     for body in [
         r#"{"url": "rtsp://cam-1/live"}"#,
         r#"{"url": "rtsp://cam-2/live", "transport": "tcp"}"#,
@@ -468,6 +489,53 @@ fn an_added_stream_gets_the_transport_it_names_or_the_default() {
         )
     );
     assert_eq!(front.monitor.streams().len(), 3);
+}
+
+#[test]
+fn an_added_rtsps_stream_gets_tcp_and_the_verify_choice_it_names_or_the_default() {
+    let mut front = Front::new([]);
+    front.source = Source::demo(&[], Duration::ZERO, defaults(RtspTransport::Udp, false));
+    for body in [
+        r#"{"url": "rtsps://cam-1/live"}"#,
+        r#"{"url": "rtsps://cam-2/live", "tls_verify": true}"#,
+        r#"{"url": "rtsps://cam-3/live", "transport": "tcp", "tls_verify": false}"#,
+        r#"{"url": "rtsp://cam-4/live"}"#,
+    ] {
+        assert_eq!(
+            front.call("POST", "/v1/streams", body, at(0)).0,
+            201,
+            "{body}"
+        );
+    }
+    let settings: Vec<_> = front
+        .monitor
+        .streams()
+        .iter()
+        .map(|stream| (stream.spec.transport, stream.spec.tls_verify))
+        .collect();
+    assert_eq!(
+        settings,
+        [
+            (RtspTransport::Tcp, false),
+            (RtspTransport::Tcp, true),
+            (RtspTransport::Tcp, false),
+            (RtspTransport::Udp, true),
+        ]
+    );
+
+    assert_eq!(
+        front.call(
+            "POST",
+            "/v1/streams",
+            r#"{"url": "rtsp://admin:secret@cam-5/live", "tls_verify": false}"#,
+            at(1)
+        ),
+        (
+            422,
+            error("rtsp://cam-5/live: only rtsps:// streams take tls_verify")
+        )
+    );
+    assert_eq!(front.monitor.streams().len(), 4);
 }
 
 #[test]

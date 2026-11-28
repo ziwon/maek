@@ -31,6 +31,7 @@ enum ApiCommand {
         url: String,
         name: Option<String>,
         transport: Option<RtspTransport>,
+        tls_verify: Option<bool>,
     },
     RemoveStream(StreamId),
     Pause(StreamId),
@@ -211,6 +212,7 @@ struct NewStream {
     url: String,
     name: Option<String>,
     transport: Option<String>,
+    tls_verify: Option<bool>,
 }
 
 fn new_stream(body: &[u8]) -> Result<ApiCommand, Reply> {
@@ -218,13 +220,14 @@ fn new_stream(body: &[u8]) -> Result<ApiCommand, Reply> {
     let bad_body = || {
         Reply::error(
             400,
-            r#"the body must be a JSON object with a string "url", an optional string "name", and an optional "transport" of "tcp" or "udp""#,
+            r#"the body must be a JSON object with a string "url", an optional string "name", an optional "transport" of "tcp" or "udp", and an optional boolean "tls_verify""#,
         )
     };
     let NewStream {
         url,
         name,
         transport,
+        tls_verify,
     } = serde_json::from_slice(body).map_err(|_| bad_body())?;
     let transport = transport
         .map(|transport| transport.parse())
@@ -237,6 +240,7 @@ fn new_stream(body: &[u8]) -> Result<ApiCommand, Reply> {
         url,
         name,
         transport,
+        tls_verify,
     })
 }
 
@@ -295,8 +299,17 @@ fn apply(
             url,
             name,
             transport,
+            tls_verify,
         } => {
-            let added = source::add_stream(monitor, source, &url, name.as_deref(), transport, at);
+            let added = source::add_stream(
+                monitor,
+                source,
+                &url,
+                name.as_deref(),
+                transport,
+                tls_verify,
+                at,
+            );
             let reply = match added {
                 Ok(id) => Reply::json(201, &json!({ "id": id.as_str() })),
                 Err(error) if error.is::<AlreadyMonitored>() => Reply::error(409, error),

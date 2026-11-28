@@ -53,6 +53,7 @@ struct StreamEntry {
     url: String,
     #[serde(default, deserialize_with = "transport")]
     transport: Option<RtspTransport>,
+    tls_verify: Option<bool>,
 }
 
 /// maek-core has no serde, so its `FromStr` reads the value.
@@ -163,8 +164,13 @@ impl Config {
         }
     }
 
-    /// The listed streams. One without `transport` gets `rtsp_transport`.
+    /// The listed streams. One without `transport` gets `rtsp_transport`,
+    /// and an `rtsps://` one without `tls_verify` verifies its server.
     pub fn streams(&self, rtsp_transport: RtspTransport) -> Result<Vec<StreamSpec>> {
+        let defaults = crate::Defaults {
+            transport: rtsp_transport,
+            tls_verify: true,
+        };
         self.streams
             .iter()
             .map(|entry| {
@@ -172,7 +178,8 @@ impl Config {
                     &entry.url,
                     entry.name.as_deref(),
                     entry.transport,
-                    rtsp_transport,
+                    entry.tls_verify,
+                    defaults,
                 )
             })
             .collect()
@@ -314,6 +321,58 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "rtp://239.1.1.1:5004: only rtsp:// streams take a transport"
+        );
+    }
+
+    #[test]
+    fn an_rtsps_stream_verifies_its_server_unless_it_says_not_to() {
+        let config = parse(
+            "[[streams]]\nurl = \"rtsps://cam/a\"\n\
+             [[streams]]\nurl = \"rtsps://cam/b\"\ntls_verify = false\n\
+             [[streams]]\nurl = \"rtsps://cam/c\"\ntransport = \"tcp\"",
+        );
+        let streams = config.streams(RtspTransport::Udp).unwrap();
+        let settings: Vec<_> = streams
+            .iter()
+            .map(|s| (s.transport, s.tls_verify))
+            .collect();
+        assert_eq!(
+            settings,
+            [
+                (RtspTransport::Tcp, true),
+                (RtspTransport::Tcp, false),
+                (RtspTransport::Tcp, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn tls_settings_that_cannot_apply_are_errors() {
+        for (text, expected) in [
+            (
+                "[[streams]]\nurl = \"rtsps://admin:secret@cam/live\"\ntransport = \"udp\"",
+                "rtsps://cam/live: rtsps:// streams carry media inside TLS; UDP transport would need SRTP",
+            ),
+            (
+                "[[streams]]\nurl = \"rtsp://admin:secret@cam/live\"\ntls_verify = false",
+                "rtsp://cam/live: only rtsps:// streams take tls_verify",
+            ),
+            (
+                "[[streams]]\nurl = \"rtp://239.1.1.1:5004\"\ntls_verify = true",
+                "rtp://239.1.1.1:5004: only rtsps:// streams take tls_verify",
+            ),
+        ] {
+            let error = parse(text).streams(RtspTransport::Tcp).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+
+        let shown = load_error(
+            "tls-verify",
+            "[[streams]]\nurl = \"rtsps://cam/live\"\ntls_verify = \"no\"\n",
+        );
+        assert_eq!(
+            shown,
+            "line 3, column 14: invalid type: string \"…\", expected a boolean"
         );
     }
 

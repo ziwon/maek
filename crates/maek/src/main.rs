@@ -44,9 +44,13 @@ fn main() -> Result<()> {
         .filter(|interval| !interval.is_zero())
         .context("the interval must be a positive number of seconds")?;
 
+    let defaults = Defaults {
+        transport: cli.rtsp_transport,
+        tls_verify: !cli.tls_insecure,
+    };
     let mut streams = config.streams(cli.rtsp_transport)?;
     for url in &cli.urls {
-        streams.push(stream_spec(url, None, None, cli.rtsp_transport)?);
+        streams.push(stream_spec(url, None, None, None, defaults)?);
     }
     if streams.is_empty() && cli.demo {
         streams = demo_streams();
@@ -63,16 +67,22 @@ fn main() -> Result<()> {
     // pass for real ones.
     let alerts = notify::start(config.alerts.filter(|_| !cli.demo))?;
     let source = if cli.demo {
-        Source::demo(&streams, interval, cli.rtsp_transport)
+        Source::demo(&streams, interval, defaults)
     } else {
         for stream in &streams {
             check_collectable(&stream.url)?;
         }
-        Source::live(&streams, interval, cli.rtsp_transport)?
+        Source::live(&streams, interval, defaults)?
     };
 
     let history = HistoryWriter::start(history, SystemTime::now());
     if cli.headless {
+        for stream in streams.iter().filter(|stream| !stream.tls_verify) {
+            eprintln!(
+                "warning: {}: TLS unverified; maek accepts any certificate this server presents",
+                stream.id
+            );
+        }
         run_headless(&mut monitor, source, &requests, history, alerts, cli.events)
     } else {
         tui::run(&mut monitor, source, &requests, history, alerts)
@@ -120,23 +130,42 @@ fn load_config(cli: &Cli) -> Result<Config> {
     Ok(config)
 }
 
+/// What a stream gets for each setting it does not name.
+#[derive(Debug, Clone, Copy)]
+pub struct Defaults {
+    pub transport: RtspTransport,
+    pub tls_verify: bool,
+}
+
 /// The stream a user describes in the config, on the command line, in the
-/// TUI's add line or in an API request. One that names no transport gets
-/// `default`.
+/// TUI's add line or in an API request. A setting it does not name comes from
+/// `defaults`, except that an `rtsps://` stream always carries its media over
+/// TCP, inside TLS.
 pub fn stream_spec(
     url: &str,
     name: Option<&str>,
     transport: Option<RtspTransport>,
-    default: RtspTransport,
+    tls_verify: Option<bool>,
+    defaults: Defaults,
 ) -> Result<StreamSpec> {
     let mut spec = match name {
         Some(name) => StreamSpec::new(name, url),
         None => StreamSpec::from_url(url),
     };
-    if transport.is_some() && StreamUrl::parse(url).is_ok_and(|url| url.scheme == Scheme::Rtp) {
-        bail!("{}: only rtsp:// streams take a transport", spec.id);
+    match StreamUrl::parse(url).map(|url| url.scheme) {
+        Ok(Scheme::Rtp) if transport.is_some() => {
+            bail!("{}: only rtsp:// streams take a transport", spec.id)
+        }
+        Ok(Scheme::Rtsps) if transport == Some(RtspTransport::Udp) => bail!(
+            "{}: rtsps:// streams carry media inside TLS; UDP transport would need SRTP",
+            spec.id
+        ),
+        Ok(Scheme::Rtsps) => spec.tls_verify = tls_verify.unwrap_or(defaults.tls_verify),
+        Ok(_) if tls_verify.is_some() => {
+            bail!("{}: only rtsps:// streams take tls_verify", spec.id)
+        }
+        _ => spec.transport = transport.unwrap_or(defaults.transport),
     }
-    spec.transport = transport.unwrap_or(default);
     Ok(spec)
 }
 
@@ -145,8 +174,7 @@ fn check_collectable(url: &str) -> Result<()> {
     let shown = redact(url);
     let parsed = StreamUrl::parse(url).with_context(|| format!("invalid stream URL {shown}"))?;
     match parsed.scheme {
-        Scheme::Rtsp => Ok(()),
-        Scheme::Rtsps => bail!("{shown}: rtsps:// (RTSP over TLS) is not supported yet"),
+        Scheme::Rtsp | Scheme::Rtsps => Ok(()),
         Scheme::Rtp if parsed.host.parse::<IpAddr>().is_err() => bail!(
             "{shown}: rtp:// needs the IP address to listen on, such as a multicast group or 0.0.0.0"
         ),

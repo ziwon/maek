@@ -13,19 +13,21 @@ use maek_core::monitor::{Monitor, Transition};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
+use crate::Defaults;
+
 pub enum Source {
     Demo {
         sims: Vec<(StreamId, Sim)>,
         interval: Duration,
         next_step: Instant,
-        rtsp_transport: RtspTransport,
+        defaults: Defaults,
     },
     Live {
         collectors: HashMap<StreamId, JoinHandle<()>>,
         sender: Sender<(StreamId, Observation)>,
         observations: Receiver<(StreamId, Observation)>,
         interval: Duration,
-        rtsp_transport: RtspTransport,
+        defaults: Defaults,
         tls: Tls,
         /// Runs the collectors; dropping it stops them.
         runtime: Runtime,
@@ -33,13 +35,13 @@ pub enum Source {
 }
 
 impl Source {
-    /// `rtsp_transport` is for streams added later that name no transport.
-    pub fn demo(streams: &[StreamSpec], interval: Duration, rtsp_transport: RtspTransport) -> Self {
+    /// `defaults` is for streams added later.
+    pub fn demo(streams: &[StreamSpec], interval: Duration, defaults: Defaults) -> Self {
         let mut source = Self::Demo {
             sims: Vec::new(),
             interval,
             next_step: Instant::now(),
-            rtsp_transport,
+            defaults,
         };
         for stream in streams {
             source.start(stream);
@@ -48,13 +50,9 @@ impl Source {
     }
 
     /// Starts one collector per stream on a background runtime, checking
-    /// `rtsps://` servers against the system's trusted roots. `rtsp_transport`
-    /// is for streams added later that name no transport.
-    pub fn live(
-        streams: &[StreamSpec],
-        interval: Duration,
-        rtsp_transport: RtspTransport,
-    ) -> Result<Self> {
+    /// `rtsps://` servers against the system's trusted roots. `defaults` is
+    /// for streams added later.
+    pub fn live(streams: &[StreamSpec], interval: Duration, defaults: Defaults) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -66,7 +64,7 @@ impl Source {
             sender,
             observations,
             interval,
-            rtsp_transport,
+            defaults,
             tls: Tls::system(),
             runtime,
         };
@@ -116,11 +114,9 @@ impl Source {
         }
     }
 
-    fn rtsp_transport(&self) -> RtspTransport {
+    fn defaults(&self) -> Defaults {
         match self {
-            Self::Demo { rtsp_transport, .. } | Self::Live { rtsp_transport, .. } => {
-                *rtsp_transport
-            }
+            Self::Demo { defaults, .. } | Self::Live { defaults, .. } => *defaults,
         }
     }
 
@@ -154,9 +150,10 @@ pub fn add_stream(
     url: &str,
     name: Option<&str>,
     transport: Option<RtspTransport>,
+    tls_verify: Option<bool>,
     at: SystemTime,
 ) -> Result<StreamId> {
-    let spec = crate::stream_spec(url, name, transport, source.rtsp_transport())?;
+    let spec = crate::stream_spec(url, name, transport, tls_verify, source.defaults())?;
     crate::check_collectable(&spec.url)?;
     let stream = monitor.add(spec, at)?;
     source.start(&stream.spec);
@@ -234,12 +231,12 @@ mod tests {
     #[test]
     fn a_stopped_collector_sends_nothing_more_and_frees_its_address() {
         let [(port, stopped), (_, running)] = two_listeners();
-        let mut source = Source::live(
-            &[stopped.clone(), running.clone()],
-            INTERVAL,
-            RtspTransport::Tcp,
-        )
-        .unwrap();
+        let defaults = Defaults {
+            transport: RtspTransport::Tcp,
+            tls_verify: true,
+        };
+        let mut source =
+            Source::live(&[stopped.clone(), running.clone()], INTERVAL, defaults).unwrap();
         next_from(&mut source, &stopped.id);
 
         source.stop(&stopped.id);

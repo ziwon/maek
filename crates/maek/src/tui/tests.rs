@@ -18,6 +18,13 @@ fn noon() -> SystemTime {
 
 const SEOUL: TimeZone = TimeZone::fixed(offset(9));
 
+fn defaults(tls_verify: bool) -> crate::Defaults {
+    crate::Defaults {
+        transport: RtspTransport::Tcp,
+        tls_verify,
+    }
+}
+
 fn sample(bitrate_kbps: f64, loss_pct: f64, fps: Option<f64>) -> Observation {
     Observation::Measured(Sample {
         bitrate_kbps,
@@ -60,7 +67,7 @@ impl Tui {
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         let (client, requests) = api::connect();
         Self {
-            source: Source::demo(&specs, Duration::ZERO, RtspTransport::Tcp),
+            source: Source::demo(&specs, Duration::ZERO, defaults(true)),
             monitor,
             ui: Ui::default(),
             zone: SEOUL,
@@ -1008,11 +1015,6 @@ fn the_add_line_says_why_a_stream_cannot_be_added() {
             "invalid stream URL cam-9/live: URL must start with rtsp://, rtsps:// or rtp://",
         ),
         (
-            "rtsps://cam-9/live",
-            "rtsps://cam-9/live",
-            "rtsps://cam-9/live: rtsps:// (RTSP over TLS) is not supported yet",
-        ),
-        (
             "rtp://localhost:5004",
             "rtp://localhost:5004",
             "rtp://localhost:5004: rtp:// needs the IP address to listen on, such as a multicast group or 0.0.0.0",
@@ -1042,6 +1044,57 @@ fn the_add_line_says_why_a_stream_cannot_be_added() {
         let edited = &shown[..shown.len() - 1];
         assert_eq!(bottom(&tui), format!(" add stream: {edited}{ADD_HINT}"));
     }
+}
+
+#[test]
+fn a_stream_that_accepts_any_certificate_says_so() {
+    let mut tui = Tui::cameras();
+    tui.width = 150;
+    let specs: Vec<StreamSpec> = tui
+        .monitor
+        .streams()
+        .iter()
+        .map(|s| s.spec.clone())
+        .collect();
+    tui.source = Source::demo(&specs, Duration::ZERO, defaults(false));
+    for input in ["rtsps://cam-8/live yard", "rtsp://cam-9/live gate"] {
+        let _ = tui.type_keys("a");
+        let _ = tui.type_keys(input);
+        let _ = tui.press([KeyCode::Enter]);
+    }
+    assert_eq!(
+        column(&tui.screen(noon()), "INFO", 40),
+        [
+            "rtsp://cam-1/live",
+            "rtsp://cam-2/live",
+            "rtsp://cam-3/live",
+            "TLS unverified  rtsps://cam-8/live",
+            "rtsp://cam-9/live",
+        ]
+    );
+
+    tui.observe(
+        "yard",
+        Observation::Unreachable(Unreachable::ConnectFailed),
+        noon(),
+    );
+    let screen = tui.screen(noon());
+    assert_eq!(
+        column(&screen, "INFO", 40)[3],
+        "TLS unverified  connection failed"
+    );
+
+    let _ = tui.type_keys("k2");
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert_eq!(
+        screen[3].trim_end(),
+        " ✖ down   for 0s   connection failed   TLS unverified"
+    );
+    let x = screen[3].find("TLS").unwrap() as u16;
+    assert_eq!(buffer[(x, 3)].fg, Color::Yellow);
+    let _ = tui.type_keys("j");
+    assert!(!tui.screen(noon())[3].contains("TLS"));
 }
 
 #[test]
