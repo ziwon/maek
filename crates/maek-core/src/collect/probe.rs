@@ -1,11 +1,14 @@
 //! Active RTSP collector for `rtsp://`.
 //!
 //! Holds one RTSP session open for as long as it works: DESCRIBE, SETUP of
-//! one track over TCP-interleaved transport, PLAY, then one observation per
-//! interval from the RTP packets that arrive.
+//! one track, PLAY, then one observation per interval from the RTP packets
+//! that arrive, interleaved or over UDP as the stream's transport says.
 //!
-//! Over TCP the transport itself retransmits, so the loss measured here is
-//! what the server dropped before sending, not loss on the network path.
+//! Over TCP the transport itself retransmits, so the loss measured is what
+//! the server dropped before sending. Over UDP it includes what the network
+//! lost.
+
+mod delivery;
 
 use std::convert::Infallible;
 use std::hash::{BuildHasher as _, RandomState};
@@ -23,7 +26,8 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use super::End;
 use super::track::Track;
-use crate::model::{Observation, StreamId, Unmeasured, Unreachable};
+use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
+use delivery::Delivery;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,7 +45,7 @@ async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Result<T
 }
 
 pub(super) async fn session(
-    id: &StreamId,
+    spec: &StreamSpec,
     url: &StreamUrl,
     interval: Duration,
     observations: &Sender<(StreamId, Observation)>,
@@ -91,23 +95,11 @@ pub(super) async fn session(
     let track_uri = resolve_control(base, media.control.as_deref().unwrap_or_default());
     let play_uri = resolve_control(base, description.control.as_deref().unwrap_or_default());
 
-    let setup = connection
-        .request(
-            Method::Setup,
-            &track_uri,
-            &[("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1")],
-        )
-        .await?;
-    let session = setup
-        .session()
-        .filter(|_| setup.is_success())
-        .ok_or(Unmeasured::SetupRefused)?;
+    let (setup, mut delivery) =
+        Delivery::setup(&mut connection, &track_uri, spec.transport).await?;
+    let session = setup.session().ok_or(Unmeasured::SetupRefused)?;
     let session_id = session.id.to_owned();
     let session_timeout = session.timeout_secs.unwrap_or(DEFAULT_SESSION_TIMEOUT_SECS);
-    let rtp_channel = setup
-        .transport()
-        .and_then(|transport| transport.interleaved)
-        .map_or(0, |(rtp, _rtcp)| rtp);
 
     let play = connection
         .request(
@@ -140,13 +132,7 @@ pub(super) async fn session(
 
     loop {
         tokio::select! {
-            frame = connection.read_frame() => {
-                if let Frame::Interleaved { channel, payload } = frame?
-                    && channel == rtp_channel
-                {
-                    track.packet(&payload, playing_since.elapsed());
-                }
-            }
+            received = delivery.receive(&mut connection, &mut track, playing_since) => received?,
             now = report.tick() => {
                 let observation = match track.sample(now - window_start, Some(setup_latency_ms)) {
                     Some(sample) => {
@@ -160,7 +146,7 @@ pub(super) async fn session(
                 };
                 window_start = now;
                 observations
-                    .send((id.clone(), observation))
+                    .send((spec.id.clone(), observation))
                     .map_err(|_| End::Stopped)?;
             }
             _ = keepalive.tick() => {
@@ -283,15 +269,26 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
-    use tokio::net::TcpListener;
+    use maek_proto::rtsp::Transport;
+    use tokio::net::{TcpListener, UdpSocket};
     use tokio::time::sleep;
 
     use super::super::testing::*;
     use super::*;
+    use crate::model::RtspTransport;
 
     #[derive(Clone, Copy)]
     enum Camera {
         Open,
+        /// Takes UDP, then sends sequence numbers 5, 6 and 8 from its RTP
+        /// port, and datagrams that are not the session's RTP: one from
+        /// another address, one to the RTCP port, and, when SETUP named
+        /// `server_port`, one from another port.
+        Udp {
+            server_port: bool,
+        },
+        /// Takes UDP, then hangs up after PLAY.
+        UdpHangsUp,
         /// Demands digest credentials for the user `admin`.
         Locked,
         /// Demands credentials and rejects whatever it is given.
@@ -306,6 +303,7 @@ mod tests {
     /// every fifth packet as the end of a frame.
     async fn serve(mut socket: TcpStream, camera: Camera) {
         let mut inbox = Vec::new();
+        let mut udp = None;
         loop {
             let head_end = loop {
                 if let Some(end) = inbox.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -353,6 +351,32 @@ mod tests {
                      m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:video\r\n",
                 ),
                 ("SETUP", Camera::RefusesSetup) => reply("461 Unsupported Transport", "", ""),
+                ("SETUP", Camera::Udp { .. } | Camera::UdpHangsUp) => {
+                    assert!(uri.ends_with("/live/video"), "{uri}");
+                    let offer = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("Transport: "))
+                        .unwrap();
+                    let (even, odd) = Transport::parse(offer).client_port.unwrap();
+                    assert_eq!(offer, format!("RTP/AVP;unicast;client_port={even}-{odd}"));
+                    assert_eq!((even % 2, odd), (0, even + 1));
+                    let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                    let port = sender.local_addr().unwrap().port();
+                    let server_port = match camera {
+                        Camera::Udp { server_port: true } => {
+                            format!(";server_port={port}-{}", port + 1)
+                        }
+                        _ => String::new(),
+                    };
+                    udp = Some((sender, even, odd));
+                    reply(
+                        "200 OK",
+                        &format!(
+                            "Session: 42\r\nTransport: RTP/AVP;unicast;client_port={even}-{odd}{server_port}\r\n"
+                        ),
+                        "",
+                    )
+                }
                 ("SETUP", _) => {
                     assert!(uri.ends_with("/live/video"), "{uri}");
                     assert!(matches!(camera, Camera::Open) || authorized, "{head}");
@@ -373,6 +397,30 @@ mod tests {
             }
 
             if method == "PLAY" {
+                if let Some((sender, even, odd)) = udp.take() {
+                    let Camera::Udp { server_port } = camera else {
+                        return;
+                    };
+                    let client = ("127.0.0.1", even);
+                    let port = sender.local_addr().unwrap().port();
+                    let elsewhere = UdpSocket::bind(("127.0.0.2", port)).await.unwrap();
+                    elsewhere.send_to(&rtp(1, 7, true), client).await.unwrap();
+                    if server_port {
+                        let other_port = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                        other_port.send_to(&rtp(2, 7, true), client).await.unwrap();
+                    }
+                    sender
+                        .send_to(&rtp(4, 7, true), ("127.0.0.1", odd))
+                        .await
+                        .unwrap();
+                    for sequence in [5, 6, 8] {
+                        sender
+                            .send_to(&rtp(sequence, 7, true), client)
+                            .await
+                            .unwrap();
+                    }
+                    continue;
+                }
                 for sequence in (0..u16::MAX).filter(|sequence| sequence % 10 != 9) {
                     let packet = rtp(sequence, 7, sequence % 5 == 0);
                     let mut frame = vec![b'$', 4, 0, packet.len() as u8];
@@ -389,7 +437,7 @@ mod tests {
     }
 
     /// Starts a fake camera and a collector pointed at it.
-    async fn probe(camera: Camera, user_info: &str) -> Inbox {
+    async fn probe(camera: Camera, user_info: &str, transport: RtspTransport) -> Inbox {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -397,7 +445,11 @@ mod tests {
                 tokio::spawn(serve(socket, camera));
             }
         });
-        collect(format!("rtsp://{user_info}127.0.0.1:{port}/live"))
+        let mut spec = StreamSpec::from_url(format!("rtsp://{user_info}127.0.0.1:{port}/live"));
+        spec.transport = transport;
+        let (sender, inbox) = std::sync::mpsc::channel();
+        tokio::spawn(super::super::run(spec, INTERVAL, sender));
+        inbox
     }
 
     fn assert_measures_the_fake_stream(observation: Observation) {
@@ -420,7 +472,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn measures_an_open_stream_continuously() {
-        let inbox = probe(Camera::Open, "").await;
+        let inbox = probe(Camera::Open, "", RtspTransport::Tcp).await;
         let (first, inbox) = next(inbox).await;
         assert_measures_the_fake_stream(first);
         let (second, _inbox) = next(inbox).await;
@@ -429,7 +481,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn authenticates_with_credentials_from_the_url() {
-        let inbox = probe(Camera::Locked, "admin:secret@").await;
+        let inbox = probe(Camera::Locked, "admin:secret@", RtspTransport::Tcp).await;
         let (observation, _inbox) = next(inbox).await;
         assert_measures_the_fake_stream(observation);
     }
@@ -447,7 +499,7 @@ mod tests {
             (Camera::RefusesSetup, "", Unmeasured::SetupRefused),
         ];
         for (camera, user_info, reason) in cases {
-            let inbox = probe(camera, user_info).await;
+            let inbox = probe(camera, user_info, RtspTransport::Tcp).await;
             let (observation, _inbox) = next(inbox).await;
             assert_eq!(observation, Observation::Unmeasured(reason));
         }
@@ -455,11 +507,52 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn reports_a_peer_that_is_not_an_rtsp_server() {
-        let inbox = probe(Camera::NotRtsp, "").await;
+        let inbox = probe(Camera::NotRtsp, "", RtspTransport::Tcp).await;
         let (observation, _inbox) = next(inbox).await;
         assert_eq!(
             observation,
             Observation::Unreachable(Unreachable::BadResponse)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_udp_counts_only_the_servers_rtp() {
+        for server_port in [true, false] {
+            let inbox = probe(Camera::Udp { server_port }, "", RtspTransport::Udp).await;
+            let (observation, inbox) = next(inbox).await;
+            let Observation::Measured(sample) = observation else {
+                panic!("expected a measurement, got {observation:?}");
+            };
+            // 5, 6 and 8 arrive, so 7 was lost.
+            assert_eq!((sample.packets_received, sample.packets_lost), (3, 1));
+            assert_eq!(sample.loss_pct, 25.0);
+            assert_eq!(
+                sample.bitrate_kbps,
+                3.0 * 112.0 * 8.0 / 1000.0 / INTERVAL.as_secs_f64()
+            );
+            let (silent, _inbox) = next(inbox).await;
+            assert_eq!(silent, Observation::Unmeasured(Unmeasured::NoPackets));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_udp_a_refusal_or_an_answer_with_tcp_is_setup_refused() {
+        for camera in [Camera::RefusesSetup, Camera::Open] {
+            let (observation, _inbox) = next(probe(camera, "", RtspTransport::Udp).await).await;
+            assert_eq!(
+                observation,
+                Observation::Unmeasured(Unmeasured::SetupRefused)
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_udp_a_closed_connection_ends_the_session() {
+        let inbox = probe(Camera::UdpHangsUp, "", RtspTransport::Udp).await;
+        let (observation, _inbox) = next(inbox).await;
+        assert_eq!(
+            observation,
+            Observation::Unreachable(Unreachable::ConnectFailed)
         );
     }
 

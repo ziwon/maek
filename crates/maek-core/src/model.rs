@@ -1,6 +1,7 @@
 //! What a stream is and what a collector can say about it.
 
 use std::fmt;
+use std::str::FromStr;
 
 /// Stable identity of a stream: its URL with any credentials removed.
 ///
@@ -26,6 +27,29 @@ impl fmt::Display for StreamId {
     }
 }
 
+/// How an RTSP session receives its media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RtspTransport {
+    /// Interleaved on the RTSP connection. TCP retransmits, so only what the
+    /// server dropped before sending shows as loss.
+    #[default]
+    Tcp,
+    /// Datagrams to a local port pair, so loss on the network shows.
+    Udp,
+}
+
+impl FromStr for RtspTransport {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "tcp" => Ok(Self::Tcp),
+            "udp" => Ok(Self::Udp),
+            _ => Err("RTSP transport must be tcp or udp"),
+        }
+    }
+}
+
 /// A stream the user asked to monitor.
 #[derive(Debug, Clone)]
 pub struct StreamSpec {
@@ -33,6 +57,8 @@ pub struct StreamSpec {
     pub name: String,
     /// Full URL, possibly with credentials. Never log this; log `id`.
     pub url: String,
+    /// Used only by `rtsp://` streams.
+    pub transport: RtspTransport,
 }
 
 impl StreamSpec {
@@ -44,6 +70,7 @@ impl StreamSpec {
             name: id.to_string(),
             id,
             url,
+            transport: RtspTransport::default(),
         }
     }
 
@@ -53,6 +80,7 @@ impl StreamSpec {
             id: StreamId::from_url(&url),
             name: name.into(),
             url,
+            transport: RtspTransport::default(),
         }
     }
 }
@@ -99,7 +127,8 @@ impl fmt::Display for Unmeasured {
 pub enum Unreachable {
     BadUrl,
     ConnectFailed,
-    /// The local address of an `rtp://` stream could not be listened on.
+    /// The local address of an `rtp://` stream, or a UDP port pair for an
+    /// RTSP session, could not be listened on.
     BindFailed,
     Timeout,
     /// The peer answered with something that is not RTSP.

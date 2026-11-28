@@ -27,7 +27,7 @@ use super::track::Track;
 use crate::model::{Observation, StreamId, Unmeasured, Unreachable};
 
 const DEFAULT_CLOCK: NonZeroU32 = NonZeroU32::new(90_000).unwrap();
-const MAX_DATAGRAM: usize = 65_536;
+pub(super) const MAX_DATAGRAM: usize = 65_536;
 /// Room for bursts, so that this host dropping packets is not mistaken for
 /// the network losing them. The OS may grant less.
 const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
@@ -82,7 +82,7 @@ pub(super) async fn session(
     }
 }
 
-fn listen(address: IpAddr, port: u16) -> io::Result<UdpSocket> {
+pub(super) fn listen(address: IpAddr, port: u16) -> io::Result<UdpSocket> {
     let socket = Socket::new(
         Domain::for_address(SocketAddr::new(address, port)),
         Type::DGRAM,

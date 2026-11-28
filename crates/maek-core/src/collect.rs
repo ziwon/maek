@@ -47,7 +47,7 @@ pub async fn run(
         let Err(end) = match url.scheme {
             Scheme::Rtp => udp::session(&spec.id, &url, interval, &observations).await,
             Scheme::Rtsp | Scheme::Rtsps => {
-                probe::session(&spec.id, &url, interval, &observations).await
+                probe::session(&spec, &url, interval, &observations).await
             }
         };
         let End::Failed(observation) = end else {
