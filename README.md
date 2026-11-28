@@ -17,14 +17,15 @@ Status: early.
 
 ## The TUI
 
-The TUI has three views. Switch between them with `1`, `2`, and `3`, or with
-`Tab` and `Shift-Tab`. The bottom line lists the keys of the current view.
+The TUI has four views. Switch between them with `1` to `4`, or with `Tab`
+and `Shift-Tab`. The bottom line lists the keys of the current view.
 
 | View | What it shows | Keys |
 |---|---|---|
 | Streams | One row per stream: health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
 | Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement | `j`/`k` show the next or previous stream |
 | Events | The last 1000 health changes, newest first, in local time, with the measurement or reason behind each | `j`/`k` scroll |
+| History | One row per stream, in the Streams order: its downtime and incidents over the last 24 hours, 7 days and 30 days, as `maek history` counts them, and its last incident in local time | `j`/`k` select a stream |
 
 `s` cycles the Streams order through config order, health (worst first),
 name, loss, and bitrate (largest first). The selection stays on the same
@@ -32,7 +33,25 @@ stream when the order changes. While Events is scrolled, new changes leave the
 rows on screen where they are, and the tab line counts the newer changes
 above. Selecting Events again shows the newest change.
 
+History reads the history file when you select it, and every 5 s while it
+shows, and the tab line says what time its numbers reach (`as of 18:49:30`).
+A stream added since the last read shows `—` until the next one. With
+history off, the view says so.
+
 `Esc` returns to Streams, and quits from there. `q` and `Ctrl-C` always quit.
+
+Trouble that would otherwise go unseen shows in red above the bottom line,
+in every view, for as long as it lasts:
+
+```text
+ history stopped: cannot open /proc/maek-cannot-write/history.sqlite3: No such file or directory (os error 2)
+ alert to http://127.0.0.1:9665 failed: connection refused (2 failed)
+```
+
+The first line stays once history stops. An alert line belongs to one
+webhook. It shows the newest failure and how many alerts to that webhook
+failed since maek started, and it goes away once an alert to that webhook is
+delivered.
 
 ## Changing streams while maek runs
 
@@ -110,7 +129,13 @@ history_path = "/var/lib/maek/history.sqlite3"   # record here instead
 Put both keys above the config's first `[table]`. Without `--db`,
 `maek history` reads `history_path` from the default config file. When maek
 cannot write the file, it goes on monitoring without history: `--headless`
-prints why on stderr, and the TUI prints it when it exits.
+prints why on stderr, and the TUI shows it in red and prints it again when it
+exits. `GET /v1/status` gives the same reason.
+
+The TUI's History view and `GET /v1/history` show the same numbers while
+maek runs. Each read also records that maek is running, so the current
+health counts until the moment of the read, and a `maek history` run right
+after agrees.
 
 ## The HTTP API
 
@@ -133,12 +158,25 @@ $ curl -s -X POST 127.0.0.1:7070/v1/streams/rtp%3A%2F%2F239.1.1.1%3A5004/pause
 | `DELETE /v1/streams/{id}` | `204`, or `404` |
 | `POST /v1/streams/{id}/pause` or `…/resume` | `200` with the stream. `404` for an unknown stream, `409` when it is already paused, or not paused |
 | `GET /v1/events?limit=N` | `200`, the `N` newest health changes, newest first (100 by default, at most 1000): `stream`, `name`, `from`, `to`, `at`, `cause` |
+| `GET /v1/history` | `200`, one object per stream in the history, as `maek history` lists them: `id`, `name`, `windows`, and `last_incident`. `windows` has `24h`, `7d` and `30d`, each `{down_secs, unmeasured_secs, degraded_secs, paused_secs, incidents}` in whole seconds. `404` when history is off, `503` with the reason when it stopped |
+| `GET /v1/status` | `200`, `{"history": {"enabled", "error"}, "alerts": {"webhooks": [{"host", "sent", "failed", "last_error"}]}}` |
 
 `{id}` is the stream's `id`, percent-encoded: `rtp://239.1.1.1:5004` is
-`rtp%3A%2F%2F239.1.1.1%3A5004`. `since` and `at` are UTC RFC 3339, as in
-`--events`, and `cause` is `operator` for a pause or resume. An error answer
-is `{"error": "…"}`. A path the API does not have is `404`, and a method a
-path does not take is `405`.
+`rtp%3A%2F%2F239.1.1.1%3A5004`. `since`, `at` and `last_incident` are UTC
+RFC 3339, as in `--events`, and `cause` is `operator` for a pause or resume.
+An error answer is `{"error": "…"}`. A path the API does not have is `404`,
+and a method a path does not take is `405`.
+
+`GET /v1/status` watches a service-mode maek for the trouble the TUI shows
+in red. `history.enabled` is false only with `--no-history` or
+`history = false`, and `error` says why history stopped. Each webhook, in
+config order, is named by its scheme, host and port. `sent` and `failed`
+count its alerts since maek started, and `last_error` is the newest
+failure's reason until a later alert to it is delivered:
+
+```json
+{"history":{"enabled":true,"error":null},"alerts":{"webhooks":[{"host":"http://127.0.0.1:9665","sent":1,"failed":2,"last_error":null}]}}
+```
 
 No answer contains a password. Streams are named by their URL without
 credentials, and the API never repeats the URL of a `POST`. Changes last
@@ -199,7 +237,9 @@ maek POSTs each alert with a 5 s timeout, and tries twice more, 1 s and 2 s
 later. Each webhook has its own queue, so a dead one delays no other. Only a 2xx answer counts, and it follows no redirect. With
 `--headless`, an alert that still fails prints one line on stderr, such as
 `alert to https://hooks.slack.com failed after 3 attempts: it answered 404`.
-The TUI does not show failures yet. When maek stops, it still sends the
+The TUI shows the newest failure in red until an alert to that webhook is
+delivered ([The TUI](#the-tui)), and `GET /v1/status` counts each webhook's
+deliveries and failures. When maek stops, it still sends the
 alerts it has queued. It starts no attempt more than 5 s after stopping, so
 a dead webhook holds it up for at most 10 s, and each alert it could not
 deliver prints on stderr.
