@@ -45,6 +45,10 @@ pub struct Cli {
     /// added while maek runs: tcp, or udp to measure loss on the network
     #[arg(long, value_name = "tcp|udp", default_value = "tcp")]
     pub rtsp_transport: RtspTransport,
+
+    /// Do not record health changes in the history file
+    #[arg(long)]
+    pub no_history: bool,
 }
 
 #[derive(Subcommand, Debug)]

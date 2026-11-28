@@ -1,11 +1,14 @@
 mod api;
 mod cli;
 mod config;
+mod history;
 mod source;
 mod tui;
 
 use std::io::{self, Write as _};
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
@@ -18,6 +21,7 @@ use maek_proto::url::{Scheme, StreamUrl, redact};
 use crate::api::Requests;
 use crate::cli::{Cli, Command, SenseArgs};
 use crate::config::Config;
+use crate::history::{HistoryWriter, Target};
 use crate::source::Source;
 
 /// How often the front ends look for new observations.
@@ -50,6 +54,7 @@ fn main() -> Result<()> {
     let mut monitor = Monitor::new(streams, config.thresholds());
     let streams: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
 
+    let history = Target::of(&cli, &config);
     let requests = api::start(cli.listen.or(config.api_listen), config.api_token)?;
     let source = if cli.demo {
         Source::demo(&streams, interval, cli.rtsp_transport)
@@ -60,10 +65,11 @@ fn main() -> Result<()> {
         Source::live(&streams, interval, cli.rtsp_transport)?
     };
 
+    let history = HistoryWriter::start(history, SystemTime::now());
     if cli.headless {
-        run_headless(&mut monitor, source, &requests, cli.events)
+        run_headless(&mut monitor, source, &requests, history, cli.events)
     } else {
-        tui::run(&mut monitor, source, &requests)
+        tui::run(&mut monitor, source, &requests, history)
     }
 }
 
@@ -156,19 +162,28 @@ fn demo_streams() -> Vec<StreamSpec> {
     .collect()
 }
 
+/// Runs until stdout closes or a signal asks maek to stop. A second signal
+/// stops it at once.
 fn run_headless(
     monitor: &mut Monitor,
     mut source: Source,
     requests: &Requests,
+    mut history: HistoryWriter,
     events: bool,
 ) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in signal_hook::consts::TERM_SIGNALS {
+        signal_hook::flag::register_conditional_shutdown(*signal, 1, Arc::clone(&stop))?;
+        signal_hook::flag::register(*signal, Arc::clone(&stop))?;
+    }
     let mut stdout = io::stdout().lock();
-    loop {
+    let mut reported = false;
+    'run: while !stop.load(Ordering::Relaxed) {
         let changes = requests.answer(monitor, &mut source, SystemTime::now());
         for change in changes.iter().filter(|_| events) {
             let name = api::name_of(monitor, &change.stream);
             if writeln!(stdout, "{}", event_line(name, change)).is_err() {
-                return Ok(());
+                break 'run;
             }
         }
         for (id, observation) in source.drain() {
@@ -187,11 +202,21 @@ fn run_headless(
                 )
             };
             if writeln!(stdout, "{line}").is_err() {
-                return Ok(());
+                break 'run;
             }
+        }
+        history.feed(monitor, SystemTime::now());
+        if !reported && let Some(error) = history.error() {
+            eprintln!("{error}");
+            reported = true;
         }
         std::thread::sleep(POLL_PERIOD);
     }
+    history.close(monitor, SystemTime::now());
+    if !reported && let Some(error) = history.error() {
+        eprintln!("{error}");
+    }
+    Ok(())
 }
 
 fn event_line(name: &str, change: &Transition) -> String {

@@ -23,15 +23,26 @@ use ratatui::{DefaultTerminal, Frame};
 
 use crate::POLL_PERIOD;
 use crate::api::Requests;
+use crate::history::HistoryWriter;
 use crate::source::{self, Source};
 use prompt::Prompt;
 use streams::SortKey;
 
-/// Runs the TUI until the user quits.
-pub fn run(monitor: &mut Monitor, source: Source, requests: &Requests) -> Result<()> {
+/// Runs the TUI until the user quits, then says why history stopped, if it
+/// did.
+pub fn run(
+    monitor: &mut Monitor,
+    source: Source,
+    requests: &Requests,
+    mut history: HistoryWriter,
+) -> Result<()> {
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, monitor, source, requests);
+    let result = event_loop(&mut terminal, monitor, source, requests, &mut history);
     ratatui::restore();
+    history.close(monitor, SystemTime::now());
+    if let Some(error) = history.error() {
+        eprintln!("{error}");
+    }
     result
 }
 
@@ -40,6 +51,7 @@ fn event_loop(
     monitor: &mut Monitor,
     mut source: Source,
     requests: &Requests,
+    history: &mut HistoryWriter,
 ) -> Result<()> {
     let zone = TimeZone::system();
     let mut ui = Ui::default();
@@ -49,6 +61,7 @@ fn event_loop(
         for (id, observation) in source.drain() {
             observe(monitor, &mut ui, &id, observation, now);
         }
+        history.feed(monitor, now);
         terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
 
         if !event::poll(POLL_PERIOD)? {

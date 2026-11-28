@@ -23,6 +23,11 @@ pub struct Config {
     /// Where to serve the HTTP API.
     pub api_listen: Option<SocketAddr>,
     pub api_token: Option<Token>,
+    /// Whether to record health changes in the history file. On unless
+    /// `false`.
+    pub history: Option<bool>,
+    /// Where the history file is.
+    pub history_path: Option<PathBuf>,
 }
 
 /// Every field is optional so a config only names what it changes.
@@ -286,6 +291,16 @@ mod tests {
             let error = toml::from_str::<Config>(text).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn history_keys_parse() {
+        let config = parse("history = false\nhistory_path = \"/var/lib/maek/history.sqlite3\"");
+        assert_eq!(config.history, Some(false));
+        assert_eq!(
+            config.history_path,
+            Some(PathBuf::from("/var/lib/maek/history.sqlite3"))
+        );
     }
 
     /// Loads `text` from a file and returns what `main` would print after

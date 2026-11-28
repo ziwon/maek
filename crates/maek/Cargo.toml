@@ -13,6 +13,7 @@ capture = ["dep:maek-capture"]
 [dependencies]
 maek-core.workspace = true
 maek-capture = { workspace = true, optional = true, features = ["pcap"] }
+maek-history.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
@@ -22,6 +23,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 maek-proto.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json.workspace = true
+signal-hook.workspace = true
 tiny_http.workspace = true
 toml = "1.2.2"
 
