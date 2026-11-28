@@ -1,5 +1,5 @@
 //! The streams view: one row per stream, in the order the user picked, and
-//! under it a strip about the selected stream.
+//! the Selected stream panel about the stream its bar is on.
 
 use std::cmp::Ordering;
 use std::time::SystemTime;
@@ -8,12 +8,12 @@ use maek_core::health::{Health, Thresholds};
 use maek_core::model::Observation;
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 use super::cycle;
+use super::panels::Note;
 use super::table::{self, Column};
 use super::theme::Theme;
 
@@ -226,69 +226,76 @@ fn trend(stream: &StreamState, limits: &Thresholds) -> String {
         .collect()
 }
 
-/// The selected stream under a rule: its name, URL and what INFO says of it,
-/// with how long it has held its health at the right, and over a line of
-/// small bitrate, loss and jitter charts with their latest values.
-pub fn render_strip(
-    frame: &mut Frame,
-    area: Rect,
+/// The Selected stream panel's title, the stream's name and URL, and how
+/// long it has held its health, in that health's style.
+pub fn selected_title(
     stream: &StreamState,
     now: SystemTime,
-    limits: &Thresholds,
     theme: Theme,
-) {
-    let [_, rule, title, charts] = Layout::vertical([Constraint::Length(1); 4]).areas(area);
-    frame.render_widget(chrome::rule(theme, area.width), rule);
-
-    let style = theme.health(stream.health);
+) -> (Vec<Span<'static>>, Note) {
+    let mut title = vec![Span::styled(stream.spec.name.clone(), theme.strong())];
+    if stream.spec.name != stream.spec.id.as_str() {
+        title.push(Span::styled(" ─ ", theme.dim()));
+        title.push(Span::styled(stream.spec.id.to_string(), theme.dim()));
+    }
     let health = crate::health_name(stream.health);
     let held = match stream.since {
         Some(_) => format!(
-            "{health} for {} ",
+            "{health} for {}",
             chrome::health_duration(stream.since, now)
         ),
-        None => format!("{health} "),
+        None => health.to_owned(),
     };
-    let mut left = vec![Span::styled(
-        format!(" {}", stream.spec.name),
-        theme.strong(),
-    )];
-    if stream.spec.name != stream.spec.id.as_str() {
-        left.push(Span::styled(format!("  {}", stream.spec.id), theme.dim()));
-    }
-    if let Some(reason) = chrome::reason(stream) {
-        left.push(Span::styled(format!("  {reason}"), style));
-    }
-    if !stream.spec.tls_verify {
-        left.push(Span::styled(format!("  {UNVERIFIED}"), theme.warning()));
-    }
-    let room = usize::from(area.width).saturating_sub(held.width() + 2);
-    frame.render_widget(chrome::fit_spans(left, room), title);
-    frame.render_widget(Line::from(Span::styled(held, style)).right_aligned(), title);
+    let held = Span::styled(held, theme.health(stream.health));
+    (title, Note::Status(vec![held]))
+}
 
-    let mut line = Line::default();
-    for (lead, metric, width) in [
-        ("   ", &BITRATE, 10),
-        ("    ", &LOSS, 6),
-        ("    ", &JITTER, 8),
-    ] {
-        let latest = metric.show(metric.latest(stream));
-        let chart = [
-            Span::styled(format!("{lead}{} ", metric.name), theme.dim()),
-            Span::styled(
-                format!(
-                    "{:<TREND_WIDTH$}",
-                    bars(stream, metric, TREND_WIDTH, limits)
-                ),
-                style,
-            ),
-            Span::styled(format!(" {latest:<width$}"), style),
-        ];
-        let chart_width: usize = chart.iter().map(Span::width).sum();
-        if line.width() + chart_width >= usize::from(area.width) {
-            break;
-        }
-        line.spans.extend(chart);
+/// Blank cells after each of the Selected stream panel's charts.
+const CHART_GAP: usize = 5;
+
+/// Inside the Selected stream panel: small bitrate, loss and jitter charts
+/// under their latest values, and at the right of the values why nothing was
+/// measured and whether the certificate goes unchecked.
+pub fn render_selected(
+    frame: &mut Frame,
+    area: Rect,
+    stream: &StreamState,
+    limits: &Thresholds,
+    theme: Theme,
+) {
+    let style = theme.health(stream.health);
+    let column = usize::from(area.width.saturating_sub(1)) / 3;
+    let mut values_end = area.x;
+    for (index, metric) in [&BITRATE, &LOSS, &JITTER].into_iter().enumerate() {
+        let x = area.x + 1 + (index * column) as u16;
+        let value = Line::from(vec![
+            Span::styled(format!("{} ", metric.name), theme.dim()),
+            Span::styled(metric.show(metric.latest(stream)), style),
+        ]);
+        values_end = x + value.width() as u16;
+        let chart = bars(stream, metric, column.saturating_sub(CHART_GAP), limits);
+        frame.render_widget(value, Rect::new(x, area.y, column as u16, 1));
+        frame.render_widget(
+            Span::styled(chart, style),
+            Rect::new(x, area.y + 1, column as u16, 1),
+        );
     }
-    frame.render_widget(line, charts);
+
+    // When both do not fit, the reason goes first, since it says what is wrong now.
+    let room = usize::from(area.right().saturating_sub(values_end + 3));
+    let reason = chrome::reason(stream).map(|reason| Span::styled(reason, style));
+    let unverified = (!stream.spec.tls_verify).then(|| Span::styled(UNVERIFIED, theme.warning()));
+    let note = match (reason, unverified) {
+        (Some(reason), Some(unverified)) if reason.width() + 2 + unverified.width() <= room => {
+            vec![reason, Span::raw("  "), unverified]
+        }
+        (Some(reason), _) => vec![reason],
+        (None, unverified) => unverified.into_iter().collect(),
+    };
+    let note = chrome::fit_spans(note, room);
+    let width = note.width() as u16;
+    if width > 0 {
+        let x = area.right() - 1 - width;
+        frame.render_widget(note, Rect::new(x, area.y, width, 1));
+    }
 }

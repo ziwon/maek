@@ -2200,54 +2200,164 @@ fn the_loss_bar_fills_at_the_down_threshold_and_shows_only_once_a_cell_fills() {
     }
 }
 
-/// The strip's title and charts, if the screen shows the strip.
-fn strip(screen: &[String]) -> Option<(String, String)> {
-    let rule = screen.iter().position(|line| line.starts_with(" ─"))?;
-    let line = |at: usize| screen[at].trim_end().to_owned();
-    Some((line(rule + 1), line(rule + 2)))
+/// The panel right under the Views panel, the Selected stream panel when
+/// there is one: its top border, and its two lines inside the borders.
+fn selected_panel(screen: &[String]) -> Option<(String, String, String)> {
+    let views = views_border(screen);
+    let below = views + 1 + screen[views..].iter().position(|l| l.starts_with('╰'))?;
+    let top = screen.get(below).filter(|line| line.starts_with('╭'))?;
+    let inside = |line: &str| {
+        let cells: Vec<char> = line.chars().collect();
+        cells[1..cells.len() - 1].iter().collect::<String>()
+    };
+    Some((
+        top.clone(),
+        inside(&screen[below + 1]),
+        inside(&screen[below + 2]),
+    ))
 }
 
 #[test]
-fn a_strip_under_the_table_shows_the_selected_stream_while_the_table_keeps_its_rows() {
+fn the_selected_stream_panel_names_the_stream_and_charts_it_while_the_table_keeps_its_rows() {
     let mut tui = site();
     tui.width = 108;
-    let (title, charts) = strip(&tui.screen(noon())).unwrap();
-    assert!(
-        title.starts_with(" lobby  rtsp://demo.invalid/lobby "),
-        "{title}"
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    let (border, values, charts) = selected_panel(&screen).unwrap();
+    let (title, held) = (
+        "╭─ lobby ─ rtsp://demo.invalid/lobby ",
+        " degraded for 12s ─╮",
     );
-    assert!(title.ends_with(" degraded for 12s"), "{title}");
-    assert_eq!(title.chars().count(), 107);
-    assert_eq!(
-        charts,
-        format!(
-            "   bitrate █{0} 1211 kbps     loss ▄{0} 3.9%      jitter ▁{0} 2.5 ms",
-            " ".repeat(15)
-        )
-    );
+    let rule = "─".repeat(108 - title.chars().count() - held.chars().count());
+    assert_eq!(border, format!("{title}{rule}{held}"));
+    // After a space, a column of 35 cells for each chart: 30 of chart and a
+    // gap of 5.
+    let columns = |a: &str, b: &str, c: &str| format!(" {a:<35}{b:<35}{c:<35}");
+    let values_line = columns("bitrate 1211 kbps", "loss 3.9%", "jitter 2.5 ms");
+    assert_eq!(values, values_line);
+    assert_eq!(charts, columns("█", "▄", "▁"));
+
+    let y = screen.iter().position(|line| *line == border).unwrap();
+    let style = |y: usize, text: &str| {
+        let (fg, _, modifier) = style_at(&buffer, y, text);
+        (fg, modifier)
+    };
+    assert_eq!(style(y, "lobby"), (Color::Reset, Modifier::BOLD));
+    assert_eq!(style(y, "rtsp://"), (Color::Reset, Modifier::DIM));
+    assert_eq!(style(y, "degraded"), (Color::Yellow, Modifier::empty()));
+    assert_eq!(style(y + 1, "loss"), (Color::Reset, Modifier::DIM));
+    assert_eq!(style(y + 1, "3.9%"), (Color::Yellow, Modifier::empty()));
+    assert_eq!(style(y + 2, "▄"), (Color::Yellow, Modifier::empty()));
+
     let _ = tui.type_keys("jjjjj");
-    let (title, _) = strip(&tui.screen(noon())).unwrap();
+    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
-        title.starts_with(" studio-feed  rtp://239.1.1.1:5004 "),
-        "{title}"
+        border.starts_with("╭─ studio-feed ─ rtp://239.1.1.1:5004 ─"),
+        "{border}"
     );
-    assert!(title.ends_with(" down for 12s"), "{title}");
+    assert!(border.ends_with("─ down for 12s ─╮"), "{border}");
+    let _ = tui.type_keys("k");
+    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let y = tui.screen(noon()).iter().position(|line| *line == border);
+    let healthy = style_at(&tui.buffer(noon()), y.unwrap(), "healthy for");
+    assert_eq!(healthy, (Color::Reset, Color::Reset, Modifier::DIM));
 
     // Six rows need the header line, the Views panel's borders, its column
-    // titles and the rows, the strip, and the help line: 15 lines.
+    // titles and the rows, the Selected stream panel, and the help line: 15
+    // lines.
     for (height, shown) in [(15, true), (14, false)] {
         tui.height = height;
         let screen = tui.screen(noon());
-        assert_eq!(strip(&screen).is_some(), shown, "{screen:#?}");
+        assert_eq!(selected_panel(&screen).is_some(), shown, "{screen:#?}");
         assert_eq!(table(&tui.view(noon()), "NAME").1.len(), 6);
     }
     tui.height = 24;
     let _ = tui.type_keys("2");
-    assert!(!tui.screen(noon()).concat().contains("down for"));
+    assert!(selected_panel(&tui.screen(noon())).is_none());
+    assert!(!tui.screen(noon()).concat().contains("healthy for"));
 }
 
 #[test]
-fn the_strip_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
+fn a_long_name_in_the_selected_stream_title_is_cut_to_keep_its_health() {
+    let long = "warehouse-east-loading-dock-camera-07-north-gate";
+    let mut tui = Tui::new(&[(long, "rtsps://cam-7/live")]);
+    tui.observe(
+        long,
+        Observation::Unreachable(Unreachable::Timeout),
+        before(12),
+    );
+    for (width, border) in [
+        (
+            108,
+            format!(
+                "╭─ {long} ─ rtsps://cam-7/live {}─ down for 12s ─╮",
+                "─".repeat(18)
+            ),
+        ),
+        (80, format!("╭─ {long} ─ rtsps:/… ─ down for 12s ─╮")),
+        (40, "╭─ warehouse-east-loa… ─ down for 12s ─╮".to_owned()),
+    ] {
+        tui.width = width;
+        let (shown, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+        assert_eq!(shown, border, "at {width}");
+    }
+}
+
+#[test]
+fn the_selected_stream_panel_says_why_nothing_was_measured_and_what_goes_unchecked() {
+    let mut tui = Tui::with([
+        StreamSpec {
+            tls_verify: false,
+            ..StreamSpec::new("gate", "rtsps://cam-7/live")
+        },
+        StreamSpec::new("dock", "rtsp://cam-8/live"),
+    ]);
+    tui.width = 108;
+    tui.observe("gate", measured(900.0, 0.0), noon());
+    tui.observe(
+        "dock",
+        Observation::Unreachable(Unreachable::ConnectFailed),
+        noon(),
+    );
+    let buffer = tui.buffer(noon());
+    let (_, values, _) = selected_panel(&lines(&buffer)).unwrap();
+    assert!(values.ends_with("  TLS unverified "), "{values}");
+    let y = lines(&buffer)
+        .iter()
+        .position(|line| line.contains("TLS unverified"));
+    let unverified = style_at(&buffer, y.unwrap(), "TLS unverified").0;
+    assert_eq!(unverified, Color::Yellow);
+
+    let _ = tui.type_keys("j");
+    let buffer = tui.buffer(noon());
+    let (_, values, _) = selected_panel(&lines(&buffer)).unwrap();
+    assert!(values.ends_with("  connection failed "), "{values}");
+    let y = lines(&buffer)
+        .iter()
+        .position(|line| line.contains("connection failed"));
+    assert_eq!(style_at(&buffer, y.unwrap(), "connection").0, Color::Red);
+
+    // A stream that fails and accepts any certificate gives the reason
+    // first, and both when they fit.
+    tui.observe(
+        "gate",
+        Observation::Unreachable(Unreachable::ConnectFailed),
+        noon(),
+    );
+    let _ = tui.type_keys("k");
+    let (_, values, _) = selected_panel(&tui.screen(noon())).unwrap();
+    assert!(values.ends_with("  connection failed "), "{values}");
+    assert!(!values.contains("TLS"), "{values}");
+    tui.width = 140;
+    let (_, values, _) = selected_panel(&tui.screen(noon())).unwrap();
+    assert!(
+        values.ends_with("  connection failed  TLS unverified "),
+        "{values}"
+    );
+}
+
+#[test]
+fn the_selected_stream_charts_scale_loss_and_jitter_to_their_limits_and_clip_nothing_above() {
     let specs =
         || ["calm", "under", "over"].map(|n| StreamSpec::new(n, format!("rtsp://{n}/live")));
     let observed = [
@@ -2270,12 +2380,14 @@ fn the_strip_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
             }
         }
         for (index, (name, _)) in observed.iter().enumerate() {
-            let (title, charts) = strip(&tui.screen(noon())).unwrap();
-            assert!(title.starts_with(&format!(" {name} ")), "{title}");
+            let (border, values, charts) = selected_panel(&tui.screen(noon())).unwrap();
+            assert!(border.starts_with(&format!("╭─ {name} ")), "{border}");
+            // Each chart starts under its name.
             let chart = |metric: &str| -> String {
-                let label = format!(" {metric} ");
-                let at = charts.find(&label).unwrap() + label.len();
-                charts[at..].chars().take(3).collect()
+                let at = values[..values.find(&format!(" {metric} ")).unwrap()]
+                    .chars()
+                    .count();
+                charts.chars().skip(at + 1).take(3).collect()
             };
             assert_eq!(chart("bitrate"), "███", "{name} under {limits:?}");
             assert_eq!(chart("loss"), loss[index], "{name} under {limits:?}");
@@ -2287,14 +2399,14 @@ fn the_strip_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
 }
 
 #[test]
-fn the_strip_gives_way_when_a_long_table_would_keep_fewer_than_ten_rows() {
+fn the_selected_stream_panel_gives_way_when_a_long_table_would_keep_fewer_than_ten_rows() {
     let mut tui = Tui::with(
         (0..30).map(|i| StreamSpec::new(format!("cam-{i:02}"), format!("rtsp://cam-{i}/live"))),
     );
     for (height, shown, rows) in [(19, true, 10), (18, false, 13)] {
         tui.height = height;
         let screen = tui.screen(noon());
-        assert_eq!(strip(&screen).is_some(), shown, "at {height}");
+        assert_eq!(selected_panel(&screen).is_some(), shown, "at {height}");
         assert_eq!(
             table(&tui.view(noon()), "NAME").1.len(),
             rows,
@@ -2318,13 +2430,14 @@ fn a_stream_without_a_value_shows_a_dash_and_no_loss_bar() {
     assert_eq!(loss_bar(&screen, "lobby"), "        ");
     assert!(line(&screen, "lobby").contains("◌ unmeasured"));
     assert_eq!(column(&screen, "INFO", 20)[0], "no packets");
-    let (title, charts) = strip(&tui.screen(noon())).unwrap();
-    assert!(title.contains("rtsp://demo.invalid/lobby  no packets "));
-    let words: Vec<&str> = charts.split_whitespace().collect();
+    let (_, values, charts) = selected_panel(&tui.screen(noon())).unwrap();
+    let words: Vec<&str> = values.split_whitespace().collect();
     assert_eq!(
         words,
-        ["bitrate", "█", "—", "loss", "▄", "—", "jitter", "▁", "—"]
+        ["bitrate", "—", "loss", "—", "jitter", "—", "no", "packets"]
     );
+    let words: Vec<&str> = charts.split_whitespace().collect();
+    assert_eq!(words, ["█", "▄", "▁"]);
 }
 
 #[test]
@@ -2353,7 +2466,7 @@ fn narrow_terminals_drop_whole_columns_in_order() {
 }
 
 #[test]
-fn a_long_name_ends_in_an_ellipsis_and_the_strip_shows_it_whole() {
+fn a_long_name_ends_in_an_ellipsis_and_the_selected_stream_panel_shows_it_whole() {
     let long = "warehouse-east-loading-dock-camera-07";
     let mut tui = Tui::new(&[(long, "rtsp://cam-7/live"), ("gate", "rtsp://cam-8/live")]);
     tui.width = 108;
@@ -2370,10 +2483,10 @@ fn a_long_name_ends_in_an_ellipsis_and_the_strip_shows_it_whole() {
         "{}",
         rows[1]
     );
-    let (title, _) = strip(&tui.screen(noon())).unwrap();
+    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
-        title.starts_with(&format!(" {long}  rtsp://cam-7/live ")),
-        "{title}"
+        border.starts_with(&format!("╭─ {long} ─ rtsp://cam-7/live ─")),
+        "{border}"
     );
 }
 
@@ -2393,12 +2506,10 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
     let expected: Vec<String> = (61 - shown..=60).map(|i| format!("cam-{i:03}")).collect();
     assert_eq!(names, expected);
     assert!(tui.selected(noon())[0].starts_with("▌  cam-060 "));
-    let screen = tui.screen(noon());
+    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
-        strip(&screen)
-            .unwrap()
-            .0
-            .starts_with(" cam-060  rtsp://cam-60/live ")
+        border.starts_with("╭─ cam-060 ─ rtsp://cam-60/live ─"),
+        "{border}"
     );
 }
 

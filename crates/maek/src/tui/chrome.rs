@@ -92,12 +92,6 @@ fn total_bitrate(streams: &[StreamState]) -> Option<String> {
     })
 }
 
-/// A thin line across the view, one cell in from each edge.
-pub fn rule(theme: Theme, width: u16) -> Line<'static> {
-    let line = "─".repeat(usize::from(width.saturating_sub(2)));
-    Line::styled(format!(" {line}"), theme.dim())
-}
-
 /// The views, each after the key that shows it, with the active one bold
 /// and the rest dim, as the title of the panel they draw in.
 pub fn tabs(active: View, theme: Theme) -> Vec<Span<'static>> {

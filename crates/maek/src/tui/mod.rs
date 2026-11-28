@@ -34,6 +34,7 @@ use crate::source::{self, Source};
 use chrome::Trouble;
 pub use chrome::health_duration;
 use history::Past;
+use panels::Note;
 use prompt::Prompt;
 use streams::SortKey;
 use theme::Theme;
@@ -384,13 +385,8 @@ fn draw(
     frame.render_widget(Text::from(notices), areas.notices);
 
     let note = views_note(ui, now, zone).map_or_else(Vec::new, |note| chrome::note(note, theme));
-    let inside = panels::panel(
-        frame,
-        areas.views,
-        chrome::tabs(ui.view, theme),
-        note,
-        theme,
-    );
+    let tabs = chrome::tabs(ui.view, theme);
+    let inside = panels::panel(frame, areas.views, tabs, Note::Aside(note), theme);
     // A cell of space keeps the selection bar off the border.
     let body = Rect {
         x: inside.x + 1,
@@ -400,8 +396,10 @@ fn draw(
     match ui.view {
         View::Streams => {
             streams::render(frame, body, monitor, ui.selected, ui.sort, now, theme);
-            if let (Some(area), Some(stream)) = (areas.strip, selected) {
-                streams::render_strip(frame, area, stream, now, monitor.thresholds(), theme);
+            if let (Some(area), Some(stream)) = (areas.selected, selected) {
+                let (title, note) = streams::selected_title(stream, now, theme);
+                let inside = panels::panel(frame, area, title, note, theme);
+                streams::render_selected(frame, inside, stream, monitor.thresholds(), theme);
             }
         }
         View::Detail => {
