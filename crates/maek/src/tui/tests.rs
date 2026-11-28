@@ -488,10 +488,66 @@ fn trend_scales_to_the_peak_and_leaves_gaps() {
 #[test]
 fn trend_shows_only_the_most_recent_observations() {
     let mut tui = Tui::cameras();
-    for _ in 0..25 {
-        tui.observe("lobby", measured(1000.0, 0.0), noon());
+    for i in 0..25 {
+        let kbps = if i % 2 == 0 { 1000.0 } else { 2000.0 };
+        tui.observe("lobby", measured(kbps, 0.0), noon());
     }
-    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "█".repeat(16));
+    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "█▅".repeat(8));
+}
+
+#[test]
+fn a_trend_within_one_bar_level_is_a_steady_line_in_the_style_of_its_row() {
+    let mut tui = Tui::new(&[
+        ("gap", "rtsp://cam-1/live"),
+        ("settled", "rtsp://cam-2/live"),
+        ("near", "rtsp://cam-3/live"),
+        ("over", "rtsp://cam-4/live"),
+        ("dip", "rtsp://cam-5/live"),
+        ("lost", "rtsp://cam-6/live"),
+    ]);
+    tui.observe("gap", measured(1000.0, 0.0), noon());
+    tui.observe("gap", measured(1100.0, 0.0), noon());
+    tui.observe("gap", Observation::Unmeasured(Unmeasured::NoPackets), noon());
+    tui.observe("gap", measured(1050.0, 0.0), noon());
+    // An old peak outside the trend window sets the scale, not the window.
+    tui.observe("settled", measured(6000.0, 0.0), noon());
+    for _ in 0..16 {
+        tui.observe("settled", measured(2000.0, 0.0), noon());
+    }
+    // One bar level is an eighth of the peak: 125 kbps here.
+    for (name, low) in [("near", 880.0), ("over", 870.0)] {
+        tui.observe(name, measured(1000.0, 0.0), noon());
+        tui.observe(name, measured(low, 0.0), noon());
+    }
+    for _ in 0..15 {
+        tui.observe("dip", measured(1000.0, 0.0), noon());
+    }
+    tui.observe("dip", measured(800.0, 0.0), noon());
+    tui.observe("lost", measured(1000.0, 0.0), noon());
+    tui.observe("lost", measured(1000.0, 60.0), noon());
+
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert_eq!(
+        column(&screen, "TREND", 16),
+        [
+            "── ─".to_owned(),
+            "─".repeat(16),
+            "──".to_owned(),
+            "█▇".to_owned(),
+            "█".repeat(15) + "▇",
+            "──".to_owned(),
+        ]
+    );
+    let (header, _) = table(&screen, "NAME");
+    let [state, trend] = ["STATE", "TREND"].map(|title| header.find(title).unwrap() as u16);
+    for name in ["gap", "settled", "near", "lost"] {
+        let y = row_of(&screen, name);
+        let style = |x: u16| (buffer[(x, y)].fg, buffer[(x, y)].modifier);
+        assert_eq!(style(trend), style(state), "{name}");
+    }
+    let lost = row_of(&screen, "lost");
+    assert_eq!(buffer[(trend, lost)].fg, Color::Red);
 }
 
 #[test]
@@ -1893,8 +1949,8 @@ fn the_streams_table_puts_numbers_right_and_space_between_its_column_groups() {
         rows,
         [
             "   NAME           STATE            FOR       BITRATE    LOSS             JITTER  FPS    TREND",
-            "▌  studio-feed    ✖ down           12s     1008 kbps   13.3% ████████    2.5 ms   30    █",
-            "   lobby          ▲ degraded       12s     1211 kbps    3.9% ███░░░░░    2.5 ms   30    █",
+            "▌  studio-feed    ✖ down           12s     1008 kbps   13.3% ████████    2.5 ms   30    ─",
+            "   lobby          ▲ degraded       12s     1211 kbps    3.9% ███░░░░░    2.5 ms   30    ─",
         ]
     );
 }
