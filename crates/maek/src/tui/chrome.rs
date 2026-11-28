@@ -9,7 +9,6 @@ use jiff::tz::TimeZone;
 use maek_core::health::Health;
 use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
-use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -34,16 +33,6 @@ pub fn label(health: Health) -> &'static str {
         Health::Unmeasured => "◌ unmeasured",
         Health::Down => "✖ down",
         Health::Paused => "⏸ paused",
-    }
-}
-
-pub fn color(health: Health) -> Color {
-    match health {
-        Health::Unknown | Health::Paused => Color::DarkGray,
-        Health::Healthy => Color::Green,
-        Health::Degraded => Color::Yellow,
-        Health::Unmeasured => Color::Magenta,
-        Health::Down => Color::Red,
     }
 }
 

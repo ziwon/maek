@@ -407,7 +407,7 @@ fn draw(
                 let note = format!("{} newer {changes} above", ui.events_scroll);
                 frame.render_widget(chrome::note(note, theme), tabs);
             }
-            events::render(frame, body, monitor, ui.events_scroll, now, zone);
+            events::render(frame, body, monitor, ui.events_scroll, now, zone, theme);
         }
         View::History => {
             if let Some(at) = ui.past.as_of() {

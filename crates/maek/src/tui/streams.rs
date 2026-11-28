@@ -84,13 +84,6 @@ pub fn order(streams: &[StreamState], sort: SortKey) -> Vec<usize> {
     order
 }
 
-/// The width of a column of stream names: the longest name, but no less than
-/// its `title` and no more than 24 cells, past which names end in `…`.
-pub fn name_width(streams: &[StreamState], title: &str) -> u16 {
-    let longest = streams.iter().map(|s| s.spec.name.width()).max();
-    longest.unwrap_or(0).clamp(title.width(), 24) as u16
-}
-
 /// Space between column groups: who and how long, what was measured, the
 /// trend, and the URL or reason.
 const GROUP: u16 = 4;
@@ -101,7 +94,7 @@ const TREND_WIDTH: usize = 16;
 /// URL or reason first, then the trend, the loss bar, fps and jitter.
 fn columns(streams: &[StreamState]) -> [Column; 10] {
     [
-        Column::left("NAME", name_width(streams, "NAME")),
+        Column::left("NAME", table::name_width("NAME", names(streams))),
         Column::left("STATE", 12),
         Column::right("FOR", 6),
         Column::right("BITRATE", 10).gap(GROUP),
@@ -112,6 +105,10 @@ fn columns(streams: &[StreamState]) -> [Column; 10] {
         Column::left("TREND", TREND_WIDTH as u16).gap(GROUP).drop(1),
         Column::left("INFO", 10).gap(GROUP).drop(0).fill(),
     ]
+}
+
+pub fn names(streams: &[StreamState]) -> impl Iterator<Item = &str> {
+    streams.iter().map(|stream| stream.spec.name.as_str())
 }
 
 /// Lines the strip takes: a blank, a rule, the stream's title and its charts.

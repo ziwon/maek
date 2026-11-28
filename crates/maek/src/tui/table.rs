@@ -5,6 +5,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Span;
+use unicode_width::UnicodeWidthStr;
 
 use super::chrome::fit;
 use super::theme::Theme;
@@ -68,6 +69,14 @@ impl Column {
     pub fn fill(self) -> Self {
         Self { fill: true, ..self }
     }
+}
+
+/// The width of a column of stream `names`: the longest of them, but no
+/// less than its `title` and no more than 24 cells, past which names end in
+/// `…`.
+pub fn name_width<'a>(title: &str, names: impl Iterator<Item = &'a str>) -> u16 {
+    let longest = names.map(UnicodeWidthStr::width).max().unwrap_or(0);
+    longest.clamp(title.width(), 24) as u16
 }
 
 /// The left edge and width of each column that fits in `width`, or `None`

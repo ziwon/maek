@@ -933,18 +933,20 @@ fn events_list_changes_newest_first_in_local_time() {
         ]
     );
     assert_eq!(screen[4].split_whitespace().next(), Some("TIME"));
-    for (change, color) in [
-        ("unknown -> down", Color::Red),
-        ("healthy -> degraded", Color::Yellow),
-        ("unknown -> healthy", Color::Green),
+    for (change, style) in [
+        ("unknown -> down", (Color::Red, Modifier::empty())),
+        ("healthy -> degraded", (Color::Yellow, Modifier::empty())),
+        ("unknown -> healthy", (Color::Reset, Modifier::DIM)),
     ] {
         let y = screen
             .iter()
             .position(|line| line.contains(change))
             .unwrap();
-        let x = screen[y].find(change).unwrap();
-        let x = screen[y][..x].chars().count() as u16;
-        assert_eq!(buffer[(x, y as u16)].fg, color, "{change}");
+        let cells = styles(&buffer, y as u16, 0);
+        assert!(
+            cells.iter().all(|&cell| cell == style),
+            "{change}: {cells:?}"
+        );
     }
 }
 
@@ -960,7 +962,7 @@ fn events_decide_today_in_the_shown_zone() {
 
     tui.zone = TimeZone::unknown();
     let screen = tui.screen(noon());
-    assert!(screen[4].starts_with("TIME (UTC)"), "{}", screen[4]);
+    assert!(screen[4].starts_with("   TIME (UTC)"), "{}", screen[4]);
     assert!(rows(&screen, "TIME")[0].starts_with("2026-11-27 20:00:00 lobby"));
 }
 

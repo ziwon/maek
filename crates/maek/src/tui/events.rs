@@ -5,15 +5,16 @@ use std::time::SystemTime;
 use jiff::tz::TimeZone;
 use maek_core::monitor::Monitor;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Cell, Row, Table};
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 
-use super::chrome::{self, clock, local_date};
+use super::chrome::{clock, local_date};
+use super::table::{self, Column};
+use super::theme::Theme;
 
 /// Shows the log from `scroll` rows below its newest change. Times are local
-/// to `zone`, or UTC with a label when the system zone is unknown.
+/// to `zone`, or UTC with a label when the system zone is unknown. A change
+/// to a problem has the problem's colour, and the rest are dim.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -21,11 +22,12 @@ pub fn render(
     scroll: usize,
     now: SystemTime,
     zone: &TimeZone,
+    theme: Theme,
 ) {
-    let dim = Style::new().fg(Color::DarkGray);
     let log = monitor.transitions();
     if log.is_empty() {
-        frame.render_widget(Line::styled(" no health changes yet", dim), area);
+        let empty = Span::styled(" no health changes yet", theme.dim());
+        frame.render_widget(Line::from(empty), area);
         return;
     }
     let today = local_date(now, zone);
@@ -34,50 +36,37 @@ pub fn render(
         .rev()
         .skip(scroll)
         .take(usize::from(area.height.saturating_sub(1)));
-    let rows: Vec<(String, Row)> = visible
+    let rows: Vec<Vec<Span>> = visible
         .map(|change| {
             let name = monitor
                 .streams()
                 .iter()
                 .find(|stream| stream.spec.id == change.stream)
                 .map_or(change.stream.as_str(), |stream| &stream.spec.name);
-            let time = clock(change.at, zone, today);
-            let row = Row::new([
-                Cell::new(time.clone()),
-                Cell::new(name.to_owned()),
-                Cell::new(format!(
-                    "{} -> {}",
-                    crate::health_name(change.from),
-                    crate::health_name(change.to)
-                ))
-                .style(Style::new().fg(chrome::color(change.to))),
-                Cell::new(crate::cause(change.cause)).style(dim),
-            ]);
-            (time, row)
+            let health = |health| crate::health_name(health);
+            [
+                clock(change.at, zone, today),
+                name.to_owned(),
+                format!("{} -> {}", health(change.from), health(change.to)),
+                crate::cause(change.cause),
+            ]
+            .map(|text| Span::styled(text, theme.health(change.to)))
+            .into()
         })
         .collect();
 
-    let time_header = if zone.is_unknown() {
+    let time = if zone.is_unknown() {
         "TIME (UTC)"
     } else {
         "TIME"
     };
-    let time_width = rows
-        .iter()
-        .map(|(time, _)| time.len())
-        .chain([time_header.len()])
-        .max()
-        .unwrap_or_default();
-    let header = Row::new([time_header, "STREAM", "CHANGE", "CAUSE"])
-        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
-    let widths = [
-        Constraint::Length(time_width as u16),
-        Constraint::Length(18),
-        Constraint::Length(22),
-        Constraint::Min(10),
+    let times = rows.iter().map(|row| row[0].width() as u16);
+    let names = rows.iter().map(|row| row[1].content.as_ref());
+    let columns = [
+        Column::left(time, times.chain([time.len() as u16]).max().unwrap_or(0)),
+        Column::left("STREAM", table::name_width("STREAM", names)),
+        Column::left("CHANGE", 22),
+        Column::left("CAUSE", 10).fill(),
     ];
-    let table = Table::new(rows.into_iter().map(|(_, row)| row), widths)
-        .header(header)
-        .column_spacing(2);
-    frame.render_widget(table, area);
+    table::render(frame, area, &columns, &rows, None, theme);
 }
