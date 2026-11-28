@@ -4,7 +4,7 @@ use std::env;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use maek_core::health::Thresholds;
 use maek_core::model::StreamSpec;
 use serde::Deserialize;
@@ -46,7 +46,23 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config file {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))
+        // toml's own Display quotes the failing line, which can hold a
+        // camera password, so report only where it is and what is wrong.
+        toml::from_str(&text).map_err(|error| {
+            let place = error.span().map(|span| {
+                let before = &text[..span.start];
+                let line = before.matches('\n').count() + 1;
+                let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+                let column = before[line_start..].chars().count() + 1;
+                format!("line {line}, column {column}: ")
+            });
+            anyhow!(
+                "invalid config file {}: {}{}",
+                path.display(),
+                place.unwrap_or_default(),
+                error.message()
+            )
+        })
     }
 
     pub fn thresholds(&self) -> Thresholds {
