@@ -4,6 +4,7 @@ description = "Sans-I/O RTSP, SDP, RTP and RTCP parsing for maek"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 base64 = "0.23.1"

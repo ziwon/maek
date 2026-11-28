@@ -4,6 +4,7 @@ description = "Stream model, health classification and collectors for maek"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 maek-proto.workspace = true

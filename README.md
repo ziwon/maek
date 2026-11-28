@@ -167,3 +167,7 @@ cargo run -p maek -- --demo              # TUI with simulated streams
 cargo run -p maek -- rtsp://user:pass@camera/stream
 cargo run -p maek -- --demo --headless   # same, as plain lines
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
