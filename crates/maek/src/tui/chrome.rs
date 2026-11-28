@@ -26,12 +26,13 @@ pub fn label(health: Health) -> &'static str {
         Health::Degraded => "▲ degraded",
         Health::Unmeasured => "◌ unmeasured",
         Health::Down => "✖ down",
+        Health::Paused => "⏸ paused",
     }
 }
 
 pub fn color(health: Health) -> Color {
     match health {
-        Health::Unknown => Color::DarkGray,
+        Health::Unknown | Health::Paused => Color::DarkGray,
         Health::Healthy => Color::Green,
         Health::Degraded => Color::Yellow,
         Health::Unmeasured => Color::Magenta,

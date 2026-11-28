@@ -1,6 +1,7 @@
 //! The current state of every monitored stream.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::time::SystemTime;
 
 use crate::health::{self, Health, Thresholds};
@@ -16,8 +17,29 @@ pub struct Transition {
     pub from: Health,
     pub to: Health,
     pub at: SystemTime,
-    pub cause: Observation,
+    pub cause: Cause,
 }
+
+/// What changed a stream's health.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cause {
+    /// An observation that classified differently from the one before.
+    Observed(Observation),
+    /// The operator paused or resumed the stream.
+    Operator,
+}
+
+/// [`Monitor::add`] was given a stream whose id is already monitored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlreadyMonitored(pub StreamId);
+
+impl fmt::Display for AlreadyMonitored {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} is already monitored", self.0)
+    }
+}
+
+impl std::error::Error for AlreadyMonitored {}
 
 #[derive(Debug, Clone)]
 pub struct StreamState {
@@ -28,6 +50,15 @@ pub struct StreamState {
 }
 
 impl StreamState {
+    fn new(spec: StreamSpec, since: Option<SystemTime>) -> Self {
+        Self {
+            spec,
+            health: Health::Unknown,
+            since,
+            history: VecDeque::with_capacity(HISTORY_LEN),
+        }
+    }
+
     pub fn latest(&self) -> Option<&Observation> {
         self.history.back()
     }
@@ -52,12 +83,7 @@ impl Monitor {
         let mut streams: Vec<StreamState> = Vec::new();
         for spec in specs {
             if streams.iter().all(|stream| stream.spec.id != spec.id) {
-                streams.push(StreamState {
-                    spec,
-                    health: Health::Unknown,
-                    since: None,
-                    history: VecDeque::with_capacity(HISTORY_LEN),
-                });
+                streams.push(StreamState::new(spec, None));
             }
         }
         Self {
@@ -76,8 +102,63 @@ impl Monitor {
         &self.transitions
     }
 
-    /// Returns the updated stream and any change in health. An unknown stream
-    /// id is ignored.
+    /// Appends a stream, [`Health::Unknown`] since `at`.
+    pub fn add(
+        &mut self,
+        spec: StreamSpec,
+        at: SystemTime,
+    ) -> Result<&StreamState, AlreadyMonitored> {
+        if self.streams.iter().any(|stream| stream.spec.id == spec.id) {
+            return Err(AlreadyMonitored(spec.id));
+        }
+        let index = self.streams.len();
+        self.streams.push(StreamState::new(spec, Some(at)));
+        Ok(&self.streams[index])
+    }
+
+    /// Stops monitoring a stream and forgets its observations. Its past
+    /// changes stay in [`Monitor::transitions`].
+    pub fn remove(&mut self, id: &StreamId) -> Option<StreamSpec> {
+        let index = self
+            .streams
+            .iter()
+            .position(|stream| stream.spec.id == *id)?;
+        Some(self.streams.remove(index).spec)
+    }
+
+    /// Returns `None` for an unknown stream or one already paused.
+    pub fn pause(&mut self, id: &StreamId, at: SystemTime) -> Option<Transition> {
+        let stream = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.spec.id == *id && stream.health != Health::Paused)?;
+        Some(change(
+            &mut self.transitions,
+            stream,
+            Health::Paused,
+            at,
+            Cause::Operator,
+        ))
+    }
+
+    /// Returns a paused stream to [`Health::Unknown`], so that its next
+    /// observation decides its health. Returns `None` for any other stream.
+    pub fn resume(&mut self, id: &StreamId, at: SystemTime) -> Option<Transition> {
+        let stream = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.spec.id == *id && stream.health == Health::Paused)?;
+        Some(change(
+            &mut self.transitions,
+            stream,
+            Health::Unknown,
+            at,
+            Cause::Operator,
+        ))
+    }
+
+    /// Returns the updated stream and any change in health. An observation of
+    /// an unknown or paused stream is ignored.
     pub fn record(
         &mut self,
         id: &StreamId,
@@ -87,24 +168,16 @@ impl Monitor {
         let stream = self
             .streams
             .iter_mut()
-            .find(|stream| stream.spec.id == *id)?;
-        let from = stream.health;
+            .find(|stream| stream.spec.id == *id && stream.health != Health::Paused)?;
         let to = health::classify(&observation, &self.thresholds);
-        let transition = (to != from).then(|| {
-            stream.health = to;
-            stream.since = Some(at);
-            let change = Transition {
-                stream: id.clone(),
-                from,
+        let transition = (to != stream.health).then(|| {
+            change(
+                &mut self.transitions,
+                stream,
                 to,
                 at,
-                cause: observation,
-            };
-            if self.transitions.len() == TRANSITION_LIMIT {
-                self.transitions.pop_front();
-            }
-            self.transitions.push_back(change.clone());
-            change
+                Cause::Observed(observation),
+            )
         });
         if stream.history.len() == HISTORY_LEN {
             stream.history.pop_front();
@@ -112,6 +185,30 @@ impl Monitor {
         stream.history.push_back(observation);
         Some((stream, transition))
     }
+}
+
+/// Moves `stream` to `to` and logs the change.
+fn change(
+    log: &mut VecDeque<Transition>,
+    stream: &mut StreamState,
+    to: Health,
+    at: SystemTime,
+    cause: Cause,
+) -> Transition {
+    let change = Transition {
+        stream: stream.spec.id.clone(),
+        from: stream.health,
+        to,
+        at,
+        cause,
+    };
+    stream.health = to;
+    stream.since = Some(at);
+    if log.len() == TRANSITION_LIMIT {
+        log.pop_front();
+    }
+    log.push_back(change.clone());
+    change
 }
 
 #[cfg(test)]
@@ -212,7 +309,7 @@ mod tests {
                 from,
                 to,
                 at: time,
-                cause,
+                cause: Cause::Observed(cause),
             };
             assert_eq!(change.as_ref(), Some(&event));
             assert_eq!((state.health, state.since), (to, Some(time)));
@@ -284,5 +381,159 @@ mod tests {
         assert!(recorded.is_none());
         assert_eq!(monitor.streams()[0].health, Health::Unknown);
         assert!(monitor.transitions().is_empty());
+    }
+
+    fn names(monitor: &Monitor) -> Vec<&str> {
+        monitor
+            .streams()
+            .iter()
+            .map(|s| s.spec.name.as_str())
+            .collect()
+    }
+
+    fn changes(monitor: &Monitor) -> Vec<(Health, Health)> {
+        monitor
+            .transitions()
+            .iter()
+            .map(|change| (change.from, change.to))
+            .collect()
+    }
+
+    #[test]
+    fn an_added_stream_is_unknown_from_when_it_was_added() {
+        let mut monitor = monitor();
+        let added = monitor
+            .add(StreamSpec::new("c", "rtsp://user:pw@cam-c/s"), at(7))
+            .unwrap();
+        assert_eq!(added.spec.id.as_str(), "rtsp://cam-c/s");
+        assert_eq!((added.health, added.since), (Health::Unknown, Some(at(7))));
+        assert!(added.history().is_empty());
+        assert_eq!(names(&monitor), ["a", "b", "c"]);
+
+        let c = StreamId::from_url("rtsp://cam-c/s");
+        let (state, change) = monitor.record(&c, measured(0.0), at(8)).unwrap();
+        assert_eq!(state.health, Health::Healthy);
+        assert_eq!(
+            change.map(|change| (change.from, change.to)),
+            Some((Health::Unknown, Health::Healthy))
+        );
+    }
+
+    #[test]
+    fn adding_a_monitored_url_again_is_refused_whatever_its_credentials() {
+        let mut monitor = monitor();
+        let a = monitor.streams()[0].spec.id.clone();
+        monitor.record(&a, measured(0.0), at(1));
+        let refused = monitor
+            .add(StreamSpec::new("again", "rtsp://user:pw@cam-a/s"), at(2))
+            .unwrap_err();
+        assert_eq!(refused, AlreadyMonitored(a));
+        assert_eq!(names(&monitor), ["a", "b"]);
+        assert_eq!(monitor.streams()[0].health, Health::Healthy);
+        assert_eq!(monitor.streams()[0].history().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_stream_is_forgotten_but_its_changes_stay_in_the_log() {
+        let mut monitor = monitor();
+        let a = monitor.streams()[0].spec.id.clone();
+        let b = monitor.streams()[1].spec.id.clone();
+        monitor.record(&a, measured(0.0), at(1));
+        monitor.record(&b, measured(0.0), at(2));
+
+        let removed = monitor.remove(&a).unwrap();
+        assert_eq!(
+            (removed.name.as_str(), removed.url.as_str()),
+            ("a", "rtsp://cam-a/s")
+        );
+        assert_eq!(names(&monitor), ["b"]);
+        assert!(monitor.record(&a, measured(3.0), at(3)).is_none());
+        assert!(monitor.remove(&a).is_none());
+        let log: Vec<_> = monitor
+            .transitions()
+            .iter()
+            .map(|change| (&change.stream, change.at))
+            .collect();
+        assert_eq!(log, [(&a, at(1)), (&b, at(2))]);
+
+        let again = monitor.add(removed, at(4)).unwrap();
+        assert_eq!(again.health, Health::Unknown);
+        assert!(again.history().is_empty());
+    }
+
+    #[test]
+    fn pause_and_resume_are_changes_the_operator_causes() {
+        let mut monitor = monitor();
+        let a = monitor.streams()[0].spec.id.clone();
+        monitor.record(&a, measured(0.0), at(1));
+
+        let operator = |from, to, seconds| Transition {
+            stream: a.clone(),
+            from,
+            to,
+            at: at(seconds),
+            cause: Cause::Operator,
+        };
+        assert_eq!(
+            monitor.pause(&a, at(5)),
+            Some(operator(Health::Healthy, Health::Paused, 5))
+        );
+        let state = &monitor.streams()[0];
+        assert_eq!((state.health, state.since), (Health::Paused, Some(at(5))));
+        assert_eq!(monitor.pause(&a, at(6)), None);
+
+        assert_eq!(
+            monitor.resume(&a, at(9)),
+            Some(operator(Health::Paused, Health::Unknown, 9))
+        );
+        let state = &monitor.streams()[0];
+        assert_eq!((state.health, state.since), (Health::Unknown, Some(at(9))));
+        assert_eq!(monitor.resume(&a, at(10)), None);
+
+        let (state, _) = monitor.record(&a, measured(3.0), at(11)).unwrap();
+        assert_eq!(
+            (state.health, state.since),
+            (Health::Degraded, Some(at(11)))
+        );
+        assert_eq!(
+            changes(&monitor),
+            [
+                (Health::Unknown, Health::Healthy),
+                (Health::Healthy, Health::Paused),
+                (Health::Paused, Health::Unknown),
+                (Health::Unknown, Health::Degraded),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_monitored_stream_pauses_and_only_a_paused_one_resumes() {
+        let mut monitor = monitor();
+        let elsewhere = StreamId::from_url("rtsp://elsewhere/s");
+        assert_eq!(monitor.pause(&elsewhere, at(1)), None);
+        assert_eq!(monitor.resume(&elsewhere, at(1)), None);
+        let b = monitor.streams()[1].spec.id.clone();
+        assert_eq!(monitor.resume(&b, at(1)), None);
+        assert_eq!(monitor.streams()[1].health, Health::Unknown);
+        assert!(monitor.transitions().is_empty());
+
+        let paused = monitor.pause(&b, at(2)).unwrap();
+        assert_eq!((paused.from, paused.to), (Health::Unknown, Health::Paused));
+    }
+
+    #[test]
+    fn observations_of_a_paused_stream_are_ignored() {
+        let mut monitor = monitor();
+        let a = monitor.streams()[0].spec.id.clone();
+        monitor.record(&a, measured(0.0), at(1));
+        monitor.pause(&a, at(2));
+
+        let late = monitor.record(&a, Observation::Unreachable(Unreachable::Timeout), at(3));
+        assert!(late.is_none());
+        let state = &monitor.streams()[0];
+        assert_eq!((state.health, state.since), (Health::Paused, Some(at(2))));
+        assert_eq!(state.history().len(), 1);
+        assert_eq!(state.latest(), Some(&measured(0.0)));
+        assert_eq!(changes(&monitor).len(), 2);
     }
 }

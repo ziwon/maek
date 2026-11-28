@@ -53,7 +53,7 @@ pub fn render(
                     crate::health_name(change.to)
                 ))
                 .style(Style::new().fg(chrome::color(change.to))),
-                Cell::new(crate::detail(change.cause)).style(dim),
+                Cell::new(crate::cause(change.cause)).style(dim),
             ]);
             (time, row)
         })

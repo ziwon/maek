@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use maek_core::health::Health;
 use maek_core::model::{Observation, StreamSpec};
-use maek_core::monitor::Monitor;
+use maek_core::monitor::{Cause, Monitor};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::cli::Cli;
@@ -124,7 +124,7 @@ fn run_headless(monitor: &mut Monitor, mut source: Source, events: bool) -> Resu
                     utc_timestamp(change.at),
                     health_name(change.from),
                     health_name(change.to),
-                    detail(change.cause)
+                    cause(change.cause)
                 )
             } else {
                 format!(
@@ -148,6 +148,14 @@ fn health_name(health: Health) -> &'static str {
         Health::Degraded => "degraded",
         Health::Unmeasured => "unmeasured",
         Health::Down => "down",
+        Health::Paused => "paused",
+    }
+}
+
+fn cause(cause: Cause) -> String {
+    match cause {
+        Cause::Observed(observation) => detail(observation),
+        Cause::Operator => "operator".into(),
     }
 }
 

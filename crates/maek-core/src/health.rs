@@ -14,6 +14,9 @@ pub enum Health {
     /// The server answers but no media could be measured.
     Unmeasured,
     Down,
+    /// The operator stopped monitoring the stream. [`classify`] never returns
+    /// it, so maintenance is not counted as downtime.
+    Paused,
 }
 
 /// User-configurable limits. Exceeding a `degraded` limit yields
