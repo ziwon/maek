@@ -21,7 +21,7 @@ usage() {
 usage: maekctl <command> [args]
 
   new                                 create a run, make it current, print its id and paths
-  build [--features F]                cargo build -p maek with a Rust >= 1.85 toolchain; --features
+  build [--features F]                cargo build -p maek with a Rust >= 1.89 toolchain; --features
                                       capture builds `maek sense`, which links libpcap
   doctor                              read-only health check of toolchain, binary and run
   port                                print a 127.0.0.1 port that is free for both TCP and UDP
@@ -93,7 +93,7 @@ find_cargo() {
   for candidate in "$HOME/.cargo/bin/cargo" "$(command -v cargo 2>/dev/null || true)"; do
     [[ -n "$candidate" && -x "$candidate" ]] || continue
     version="$("$candidate" --version 2>/dev/null | awk '{print $2}')"
-    if [[ "$(printf '%s\n1.85.0\n' "$version" | sort -V | head -n1)" == "1.85.0" ]]; then
+    if [[ "$(printf '%s\n1.89.0\n' "$version" | sort -V | head -n1)" == "1.89.0" ]]; then
       echo "$candidate"; return 0
     fi
   done
@@ -108,7 +108,7 @@ cmd_build() {
       *) die "build: unknown option $1" ;;
     esac
   done
-  cargo="$(find_cargo)" || die "no cargo >= 1.85 found (edition 2024); install via rustup"
+  cargo="$(find_cargo)" || die "no cargo >= 1.89 found (the workspace rust-version); install via rustup"
   (cd "$ROOT" && "$cargo" build -p maek "${features[@]}")
   # cargo leaves the binary alone when only sources outside this feature set
   # changed; doctor's freshness check compares against every source.
@@ -129,7 +129,7 @@ cmd_doctor() {
   local fail=0 cargo newest
   echo "repo:     $ROOT"
   if cargo="$(find_cargo)"; then echo "cargo:    $cargo ($("$cargo" --version))"
-  else echo "cargo:    FAIL no cargo >= 1.85 (/usr/bin/cargo is too old for edition 2024)"; fail=1; fi
+  else echo "cargo:    FAIL no cargo >= 1.89 (the workspace rust-version; /usr/bin/cargo is too old)"; fail=1; fi
   for tool in tmux python3; do
     if command -v "$tool" >/dev/null; then printf '%-10s%s\n' "$tool:" ok
     else printf '%-10s%s\n' "$tool:" "FAIL missing"; fail=1; fi
