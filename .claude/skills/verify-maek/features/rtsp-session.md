@@ -21,6 +21,7 @@ For `rtsp://[user:password@]host[:port]/path`, and the same with `rtsps://` for 
 - `rtsps-interop` reads a real server (mediamtx with `rtspEncryption: "strict"`) over TLS.
 - `rtsp-udp` sets up the video track with `client_port=<even>-<odd>` and measures the RTP sent there, `--drop-every` included, as `loss=5.00%`.
 - `rtsp-udp-refused` reports `unmeasured setup refused` when the server refuses the transport asked for (461), in either direction, and never retries with the other one. A silent UDP server reports `unmeasured no packets`.
+- `rtsp-udp-receiver-dropped` reads `unmeasured receiver dropped packets`, with no numbers, for the interval in which the kernel dropped packets at the session's RTP port, and measures the next interval with only its own packets. On Linux only. The receive buffer warning is in `features/rtp-listen.md` (`rtp-buffer-warning`), and an RTSP stream over UDP triggers it as an `rtp://` stream does.
 - `rtsp-transport-default` gives `--rtsp-transport` to every RTSP stream that names no transport: command-line URLs, config streams without `transport`, and streams added from the TUI's add line or `POST /v1/streams`.
 - `rtsp-transport-errors` refuses `transport` on an `rtp://` stream (exit 1, or `422` from the API), and a value other than `tcp` or `udp` (exit 1 with line and column, exit 2 for the flag, `400` from the API).
 - `rtsp-udp-ports` closes a UDP stream's port pair when it is paused, and binds a new pair when it is resumed.
@@ -169,6 +170,13 @@ Preconditions:
   ```
 
   1538 kbps is 190 packets/s × 1012 bytes × 8. `fixture-udplossy.requests.jsonl` shows `SETUP …/live/trackID=0` with transport `RTP/AVP;unicast;client_port=35930-35931` → `200`, an even port and the odd one above it.
+- **Packets this host drops, over UDP.** Stop maek long enough for its RTP port to overflow: `maekctl fixture camera starve -- --mode open --transport udp --rate 2000 --payload 1400; C=$(maekctl fixture port starve); ( maekctl cli rtsp-starved --secs 22 -- --headless --rtsp-transport udp rtsp://127.0.0.1:$C/live >/dev/null 2>&1 & ); sleep 6; PID=$(pgrep -f "^$PWD/target/debug/maek --headless --rtsp-transport udp rtsp://127.0.0.1:$C/live"); kill -STOP $PID; sleep 3; kill -CONT $PID; sleep 1; ss -uamnp | grep -A1 "pid=$PID,"; sleep 17; maekctl fixture stop starve; cat target/verify/current/evidence/rtsp-starved.stdout`. `ss` shows `d2371` on the RTP port and `d0` on the RTCP port above it. Observed on 2026-11-29, after six lines of `healthy bitrate=22592kbps loss=0.00% jitter=0.0ms fps=250.0`:
+  ```text
+  rtsp://127.0.0.1:23813/live healthy bitrate=2496kbps loss=0.00% jitter=0.5ms fps=28.0
+  rtsp://127.0.0.1:23813/live unmeasured receiver dropped packets
+  rtsp://127.0.0.1:23813/live healthy bitrate=22603kbps loss=0.00% jitter=0.0ms fps=250.0
+  ```
+  On main the second line read `down bitrate=20822kbps loss=29.66% jitter=0.0ms fps=230.2`, with `d2374`. The camera's log shows `SETUP` with `RTP/AVP;unicast;client_port=28800-28801` → `200`. With `sleep 6` the kernel drops about 8400 packets: main read `healthy bitrate=1051kbps`, then `healthy bitrate=10503kbps loss=0.00%`, because a jump of more than 3000 sequence numbers counts as the camera restarting. Now it reads `unmeasured receiver dropped packets` (`d8390`). The interval maek was stopped in read `degraded … jitter=375.1ms` in that run: maek times each packet when it reads it, so packets it read late after the stop count as jitter. Receiver drops do not change that timing.
 - **Both transports and every UDP refusal.** Keep `udplossy` running and start four more cameras: `maekctl fixture camera tcplossy -- --mode open --drop-every 20; maekctl fixture camera tcponly -- --mode open; maekctl fixture camera udponly -- --mode open --transport udp; maekctl fixture camera udpsilent -- --mode silent --transport udp`. Write the config, closing it with `EOF` on its own line:
 
   ```

@@ -6,6 +6,7 @@ maek should watch a site's worth of streams (50 to 100 cameras) without inventin
 
 - `load-rtp` measures N `rtp://` streams with senders that drop nothing.
 - `load-rtsp` measures N `rtsp://` streams over interleaved TCP from N fake cameras.
+- `load-receiver-dropped` overflows a stock Linux's socket buffer with frame bursts: those intervals must read `unmeasured receiver dropped packets`, never loss, and maek warns once that the buffer is short.
 
 ## How to get to it (user POV)
 
@@ -19,7 +20,7 @@ Preconditions:
 - `uptime` and `nproc` noted. The numbers below are from a 24-core host with a load average of 2.4 to 4.8.
 
 - **Run.** `python3 -I .claude/skills/verify-maek/scripts/load_test.py --bin target/release/maek --streams 100 --kind rtp --secs 30`. It starts the senders and one headless maek with isolated HOME and XDG dirs, and prints the result. `--kind rtsp` uses fake cameras. `--json` prints one line for scripts.
-- **Read the result.** `windows_with_loss` must be 0: the senders drop nothing, so any loss is maek's own. `bitrate_kbps_min` and `_max` sit near `expected_kbps` (350 packets/s × 1412 bytes × 8 = 3953.6 kbps). `senders_sent_min` equals `senders_sent_expected`, and `streams_reporting` equals `--streams`. `maek_cpu_cores` is maek's CPU over the steady part, and `udp_rcvbuf_errors` is the kernel's count of datagrams dropped at full socket buffers (system-wide).
+- **Read the result.** `windows_with_loss` must be 0: the senders drop nothing, so any loss is maek's own. `bitrate_kbps_min` and `_max` sit near `expected_kbps` (350 packets/s × 1412 bytes × 8 = 3953.6 kbps). `senders_sent_min` equals `senders_sent_expected`, and `streams_reporting` equals `--streams`. `maek_cpu_cores` is maek's CPU over the steady part, and `udp_rcvbuf_errors` is the kernel's count of datagrams dropped at full socket buffers (system-wide). When the kernel drops at maek's sockets, `not_healthy` counts the steady windows that read `unmeasured receiver dropped packets`, and `windows_with_loss` stays 0. `socket_rb_bytes` is what `ss -m` shows for maek's sockets, twice what the kernel grants, and `stderr_lines` is 1 when maek warned that the grant is short.
 
 Observed on 2026-11-28, each stream 350 packets/s of 1412 bytes (3.95 Mbps), 30 s runs, the first 5 s and last 3 s of each stream left out:
 
@@ -53,9 +54,41 @@ Observed on 2026-11-28 with frame bursts, 3 runs each, same streams and run leng
 
 The last two rows are false loss: the senders dropped nothing, the kernel counted the drops at maek's sockets, and maek reported them as stream loss and marked streams down. A 300-packet burst is about 690 KB of kernel memory, more than a 416 KB buffer holds, so it overflows before maek's task runs. The buffer is the limit, not how maek reads.
 
+- **Packets this host drops.** maek now reads the kernel's count of the packets it dropped at each socket. Run the 100-stream burst case with the stock-Linux build (see Gotchas). `windows_with_loss` must be 0 and `udp_rcvbuf_errors` above 0, with the drops in `not_healthy` as `unmeasured receiver dropped packets`, and `stderr_lines` 1.
+
+Observed on 2026-11-29, 100 streams with 300-packet first frames, 30 s runs, both builds with a 416 KB socket buffer (`socket_rb_bytes` 425984):
+
+| Build | Runs | Windows | Windows with loss | Windows reading `receiver dropped packets` | Kernel buffer drops | maek CPU, cores | Warning lines on stderr |
+|---|---|---|---|---|---|---|---|
+| main, `RECEIVE_BUFFER = 212_992` | 1 | 2300 | 20, largest 33.14 % (16 `down`, 3 `degraded`) | 0 | 1300 | 0.093 | 0 |
+| this change, request capped at 212992 | 3 | 6900 | 0 | 50 (9, 36, 5) | 3711 (707, 2372, 632) | 0.098 (0.098–0.098) | 1 in each run |
+
+The warning each run printed: `warning: the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304`. No line in any of the three outputs reports loss above 0, the first 5 s included. Most drops fall in those first seconds, when 100 senders start together: the outputs hold 46, 62 and 46 `receiver dropped packets` lines in all, against 9, 36 and 5 in the steady windows.
+
+- **What reading the drop count costs.** The kernel hands its drop count over only through `recvmsg`, which takes about 680 ns per 1412-byte datagram on this host against 156 ns for `recv` (a loop of 200000 reads in a scratch program, 3 rounds). Run `load_test.py --streams 400 --kind rtp --secs 30` five times on each of two release builds, alternating them, for example with a loop that calls the script with `--json` and `--bin` set in turn.
+
+Observed on 2026-11-29, 400 streams, 30 s runs, load average 3.6 to 8.7 from other work on the 24-core host, so the two builds alternate:
+
+| Build | Runs | Windows | Windows with loss | maek CPU, cores (median, range) |
+|---|---|---|---|---|
+| main | 5 | 46000 | 0 | 0.457 (0.450–0.464) |
+| this change | 5 | 46000 | 0 | 0.459 (0.449–0.470) |
+
+No measurable difference. Every stream reported, every sender sent all 10500 packets, bitrate stayed between 3942 and 3965 kbps, and `udp_rcvbuf_errors` was 0.
+
+With frame bursts (`--sender-args "--fps 25 --iframe-every 25 --iframe-packets 300"`, 8 MiB buffers, 3 runs each, alternating):
+
+| Build | Runs | Windows | Windows with loss | maek CPU, cores (median, range) |
+|---|---|---|---|---|
+| main | 3 | 27600 | 0 | 0.311 (0.310–0.311) |
+| this change | 3 | 27600 | 0 | 0.325 (0.322–0.327) |
+
+That is 0.014 cores more, about 100 ns for each of the 140000 packets a second. A burst arrives faster than maek reads it, so maek reads it in a run, and each read in a run peeks at the header first, which costs about 110 ns on this host. At the 50 to 100 cameras of a site it comes to under 0.004 cores. Two designs measured on the way cost more, 2 runs on each side: `recvmsg` for every datagram took 0.600 cores against main's 0.462, and a peek at every header took 0.496. The change keeps the peek only where a drop can hide, so a stream that arrives a packet at a time reads with `recv` as main does. `strace -f -c -e trace=recvfrom,recvmsg` on maek with one paced stream and one with 100-packet first frames counted 14262 `recvfrom` (3758 of them finding the queue empty) and 2 `recvmsg`, the first datagram of each stream.
+
 ## Gotchas
 
-- This host's `net.core.rmem_max` is 128 MB, so maek's 4 MiB request is granted in full (`socket_rb_bytes` shows 8388608). A stock Linux caps it at 212992, which the kernel doubles to 425984. The last two rows are a build with `RECEIVE_BUFFER = 212_992` in `collect/udp.rs`, which gets exactly that buffer.
+- This host's `net.core.rmem_max` is 128 MB, so maek's 4 MiB request is granted in full (`socket_rb_bytes` shows 8388608). A stock Linux caps it at 212992, which the kernel doubles to 425984. Changing `rmem_max` needs root, and this host refuses unprivileged user namespaces, so a stock Linux is emulated by a build that asks for no more than it would grant. Make a scratch worktree (`git worktree add --detach <dir> HEAD`), run `sed -i 's/set_recv_buffer_size(RECEIVE_BUFFER)/set_recv_buffer_size(RECEIVE_BUFFER.min(212_992))/' crates/maek-core/src/collect/listener.rs` in it, and build it with its own target dir: `CARGO_TARGET_DIR=<dir>-target ~/.cargo/bin/cargo build --release -p maek`. Its sockets get exactly that buffer (`socket_rb_bytes` shows 425984), and it still compares the grant with the 4 MiB it means to ask for, so it warns as maek on a stock Linux does. Remove the worktree afterwards with `git worktree remove --force <dir>`. The tables above that predate receiver drops used `RECEIVE_BUFFER = 212_992` in `collect/udp.rs`, where the constant lived then. That gets the same buffer but cannot warn, since it asks for no more than it gets.
+- `socket_rb_bytes` once listed `2097152` beside maek's buffers. That was a browser's connected UDP socket whose line followed one of maek's in `ss`, and the script now pairs each socket with its own memory line.
 - The limit was not reached, so these numbers say "enough for 400", not where it stops. CPU grew about 0.1 core per 100 streams.
 - Everything runs over loopback, where a burst arrives as fast as the sender can loop. A real NIC delivers a 300-packet burst over a few milliseconds at 1 Gbps and adds interrupt load, so loopback is the harsher case for bursts. A NIC is not measured here.
 - 400 senders are 400 Python processes. Check `senders_sent_min` and the bitrate range before trusting a run: a starved sender shows up as low bitrate, not as loss.
