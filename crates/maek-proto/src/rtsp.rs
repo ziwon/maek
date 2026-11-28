@@ -1,5 +1,6 @@
-//! RTSP/1.0 messages (RFC 2326): request serialization, incremental response
-//! parsing, and interleaved (`$`-framed) data on the same TCP stream.
+//! RTSP/1.0 messages (RFC 2326): request serialization, incremental parsing
+//! of responses and of requests, and interleaved (`$`-framed) data on the
+//! same TCP stream.
 
 use std::fmt::Write as _;
 
@@ -13,9 +14,35 @@ pub enum Method {
     Play,
     Teardown,
     GetParameter,
+    Pause,
+    Record,
+    Announce,
+    Redirect,
+    SetParameter,
 }
 
 impl Method {
+    const ALL: [Self; 11] = [
+        Self::Options,
+        Self::Describe,
+        Self::Setup,
+        Self::Play,
+        Self::Teardown,
+        Self::GetParameter,
+        Self::Pause,
+        Self::Record,
+        Self::Announce,
+        Self::Redirect,
+        Self::SetParameter,
+    ];
+
+    /// The method a request line names. Method names are case-sensitive.
+    pub fn parse(token: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|method| method.as_str() == token)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Options => "OPTIONS",
@@ -24,6 +51,11 @@ impl Method {
             Self::Play => "PLAY",
             Self::Teardown => "TEARDOWN",
             Self::GetParameter => "GET_PARAMETER",
+            Self::Pause => "PAUSE",
+            Self::Record => "RECORD",
+            Self::Announce => "ANNOUNCE",
+            Self::Redirect => "REDIRECT",
+            Self::SetParameter => "SET_PARAMETER",
         }
     }
 }
@@ -85,10 +117,7 @@ impl Response {
 
     /// The first header with this name, compared case-insensitively.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        find_header(&self.headers, name)
     }
 
     /// Every header with this name, for headers such as `WWW-Authenticate`
@@ -118,6 +147,34 @@ impl Response {
     pub fn transport(&self) -> Option<Transport> {
         self.header("Transport").map(Transport::parse)
     }
+}
+
+/// A request as a server, or a capture of the connection, reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedRequest {
+    pub method: Method,
+    /// As written on the request line.
+    pub uri: String,
+    headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl ReceivedRequest {
+    /// The first header with this name, compared case-insensitively.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+
+    pub fn cseq(&self) -> Option<u32> {
+        self.header("CSeq")?.parse().ok()
+    }
+}
+
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,9 +243,13 @@ pub enum Frame {
 pub enum DecodeError {
     #[error("peer sent data that is neither an RTSP response nor an interleaved frame")]
     NotRtsp,
+    #[error("peer sent data that is neither an RTSP request nor an interleaved frame")]
+    NotRequest,
     #[error("malformed RTSP status line")]
     BadStatusLine,
-    #[error("RTSP response exceeds the size limit")]
+    #[error("malformed RTSP request line")]
+    BadRequestLine,
+    #[error("RTSP message exceeds the size limit")]
     TooLarge,
 }
 
@@ -203,8 +264,7 @@ const HEAD_END: &[u8] = b"\r\n\r\n";
 /// error the stream position is lost and the connection must be closed.
 #[derive(Debug, Default)]
 pub struct Decoder {
-    buffer: Vec<u8>,
-    consumed: usize,
+    framer: Framer,
 }
 
 impl Decoder {
@@ -213,13 +273,79 @@ impl Decoder {
     }
 
     pub fn push(&mut self, data: &[u8]) {
+        self.framer.push(data);
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<Frame>, DecodeError> {
+        Ok(Some(match self.framer.next(starts_response)? {
+            None => return Ok(None),
+            Some(Raw::Interleaved { channel, payload }) => Frame::Interleaved { channel, payload },
+            Some(Raw::Message { head, body }) => Frame::Response(parse_response(head, body)?),
+        }))
+    }
+}
+
+/// Splits the bytes a client sent on an RTSP connection into requests.
+///
+/// It works like [`Decoder`], for the other direction. Interleaved frames
+/// between requests, such as a client's RTCP reports, are skipped.
+#[derive(Debug, Default)]
+pub struct RequestDecoder {
+    framer: Framer,
+}
+
+impl RequestDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, data: &[u8]) {
+        self.framer.push(data);
+    }
+
+    pub fn next_request(&mut self) -> Result<Option<ReceivedRequest>, DecodeError> {
+        loop {
+            match self.framer.next(starts_request)? {
+                None => return Ok(None),
+                Some(Raw::Interleaved { .. }) => {}
+                Some(Raw::Message { head, body }) => return parse_request(head, body).map(Some),
+            }
+        }
+    }
+}
+
+/// A message or an interleaved frame, cut from the bytes of a connection.
+enum Raw {
+    Message { head: Head, body: Vec<u8> },
+    Interleaved { channel: u8, payload: Vec<u8> },
+}
+
+struct Head {
+    start_line: String,
+    headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Default)]
+struct Framer {
+    buffer: Vec<u8>,
+    consumed: usize,
+}
+
+impl Framer {
+    fn push(&mut self, data: &[u8]) {
         self.buffer.drain(..self.consumed);
         self.consumed = 0;
         self.buffer.extend_from_slice(data);
     }
 
-    pub fn next_frame(&mut self) -> Result<Option<Frame>, DecodeError> {
-        // Servers may put blank lines between messages; no frame starts with one.
+    /// `check_start` sees the pending bytes of each message, possibly only
+    /// its first few, and rejects those that cannot begin the kind of
+    /// message expected.
+    fn next(
+        &mut self,
+        check_start: fn(&[u8]) -> Result<(), DecodeError>,
+    ) -> Result<Option<Raw>, DecodeError> {
+        // Peers may put blank lines between messages; no frame starts with one.
         while matches!(self.buffer.get(self.consumed), Some(b'\r' | b'\n')) {
             self.consumed += 1;
         }
@@ -236,7 +362,7 @@ impl Decoder {
             let Some(payload) = pending.get(4..end) else {
                 return Ok(None);
             };
-            let frame = Frame::Interleaved {
+            let frame = Raw::Interleaved {
                 channel,
                 payload: payload.to_vec(),
             };
@@ -244,11 +370,7 @@ impl Decoder {
             return Ok(Some(frame));
         }
 
-        const MAGIC: &[u8] = b"RTSP/";
-        let known = pending.len().min(MAGIC.len());
-        if pending[..known] != MAGIC[..known] {
-            return Err(DecodeError::NotRtsp);
-        }
+        check_start(pending)?;
         let Some(head_len) = pending
             .windows(HEAD_END.len())
             .position(|window| window == HEAD_END)
@@ -263,9 +385,8 @@ impl Decoder {
             return Err(DecodeError::TooLarge);
         }
 
-        let mut response = parse_head(&String::from_utf8_lossy(&pending[..head_len]))?;
-        let body_len = response
-            .header("Content-Length")
+        let head = parse_head(&String::from_utf8_lossy(&pending[..head_len]));
+        let body_len = find_header(&head.headers, "Content-Length")
             .and_then(|length| length.parse::<usize>().ok())
             .unwrap_or(0);
         if body_len > MAX_BODY {
@@ -275,30 +396,81 @@ impl Decoder {
         let Some(body) = pending.get(body_start..body_start + body_len) else {
             return Ok(None);
         };
-        response.body = body.to_vec();
+        let body = body.to_vec();
         self.consumed += body_start + body_len;
-        Ok(Some(Frame::Response(response)))
+        Ok(Some(Raw::Message { head, body }))
     }
 }
 
-fn parse_head(head: &str) -> Result<Response, DecodeError> {
-    let mut lines = head.split("\r\n");
-    let mut status_line = lines.next().unwrap_or_default().splitn(3, ' ');
+fn starts_response(pending: &[u8]) -> Result<(), DecodeError> {
+    const MAGIC: &[u8] = b"RTSP/";
+    let known = pending.len().min(MAGIC.len());
+    if pending[..known] == MAGIC[..known] {
+        Ok(())
+    } else {
+        Err(DecodeError::NotRtsp)
+    }
+}
+
+/// Accepts `pending` while it can still begin with a method name.
+fn starts_request(pending: &[u8]) -> Result<(), DecodeError> {
+    const LONGEST_METHOD: usize = "GET_PARAMETER".len();
+    let token = pending.split(|&b| b == b' ').next().unwrap_or_default();
+    let plausible = (1..=LONGEST_METHOD).contains(&token.len())
+        && token.iter().all(|&b| b.is_ascii_uppercase() || b == b'_');
+    if plausible {
+        Ok(())
+    } else {
+        Err(DecodeError::NotRequest)
+    }
+}
+
+fn parse_head(text: &str) -> Head {
+    let mut lines = text.split("\r\n");
+    let start_line = lines.next().unwrap_or_default().to_owned();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+        .collect();
+    Head {
+        start_line,
+        headers,
+    }
+}
+
+fn parse_response(head: Head, body: Vec<u8>) -> Result<Response, DecodeError> {
+    let mut status_line = head.start_line.splitn(3, ' ');
     let _version = status_line.next();
     let status = status_line
         .next()
         .and_then(|status| status.parse().ok())
         .ok_or(DecodeError::BadStatusLine)?;
     let reason = status_line.next().unwrap_or_default().to_owned();
-    let headers = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-        .collect();
     Ok(Response {
         status,
         reason,
-        headers,
-        body: Vec::new(),
+        headers: head.headers,
+        body,
+    })
+}
+
+/// `METHOD SP Request-URI SP RTSP-Version` (RFC 2326 §6.1).
+fn parse_request(head: Head, body: Vec<u8>) -> Result<ReceivedRequest, DecodeError> {
+    let mut parts = head.start_line.split(' ');
+    let (Some(method), Some(uri), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(DecodeError::BadRequestLine);
+    };
+    let method = Method::parse(method).ok_or(DecodeError::BadRequestLine)?;
+    if uri.is_empty() || !version.starts_with("RTSP/") {
+        return Err(DecodeError::BadRequestLine);
+    }
+    Ok(ReceivedRequest {
+        method,
+        uri: uri.to_owned(),
+        headers: head.headers,
+        body,
     })
 }
 
@@ -510,5 +682,97 @@ mod tests {
             Transport::parse("RTP/AVP/TCP;interleaved=255").interleaved,
             None
         );
+    }
+
+    #[test]
+    fn method_names_parse_back_case_sensitively() {
+        for method in Method::ALL {
+            assert_eq!(Method::parse(method.as_str()), Some(method));
+        }
+        assert_eq!(Method::parse("GET_PARAMETER"), Some(Method::GetParameter));
+        assert_eq!(Method::parse("describe"), None);
+        assert_eq!(Method::parse("GET"), None);
+    }
+
+    #[test]
+    fn decodes_requests_with_and_without_a_body() {
+        let mut decoder = RequestDecoder::new();
+        decoder.push(
+            b"SET_PARAMETER rtsp://cam/live RTSP/1.0\r\nCSeq: 7\r\ncontent-length: 4\r\n\r\nk: v\
+              DESCRIBE rtsp://cam/live RTSP/1.0\r\nCSeq: 8\r\nAccept: application/sdp\r\n\r\n",
+        );
+        let first = decoder.next_request().unwrap().unwrap();
+        assert_eq!(first.method, Method::SetParameter);
+        assert_eq!(first.uri, "rtsp://cam/live");
+        assert_eq!(first.cseq(), Some(7));
+        assert_eq!(first.body, b"k: v");
+
+        let second = decoder.next_request().unwrap().unwrap();
+        assert_eq!(second.method, Method::Describe);
+        assert_eq!(second.cseq(), Some(8));
+        assert_eq!(second.header("accept"), Some("application/sdp"));
+        assert!(second.body.is_empty());
+        assert_eq!(decoder.next_request(), Ok(None));
+    }
+
+    #[test]
+    fn waits_for_the_rest_of_a_split_request() {
+        let wire = b"SETUP rtsp://cam/live/track1 RTSP/1.0\r\nCSeq: 3\r\nTransport: RTP/AVP/TCP;interleaved=0-1\r\n\r\n";
+        let mut decoder = RequestDecoder::new();
+        for byte in &wire[..wire.len() - 1] {
+            decoder.push(std::slice::from_ref(byte));
+            assert_eq!(decoder.next_request(), Ok(None));
+        }
+        decoder.push(&wire[wire.len() - 1..]);
+        let request = decoder.next_request().unwrap().unwrap();
+        assert_eq!(request.method, Method::Setup);
+        assert_eq!(request.uri, "rtsp://cam/live/track1");
+        assert_eq!(
+            request.header("Transport"),
+            Some("RTP/AVP/TCP;interleaved=0-1")
+        );
+    }
+
+    #[test]
+    fn skips_interleaved_frames_between_requests() {
+        let mut decoder = RequestDecoder::new();
+        decoder.push(b"$\x01\x00\x02rr\r\nGET_PARAMETER rtsp://cam/live RTSP/1.0\r\nCSeq: 9\r\n\r\n$\x01\x00");
+        let request = decoder.next_request().unwrap().unwrap();
+        assert_eq!(request.method, Method::GetParameter);
+        assert_eq!(request.cseq(), Some(9));
+        assert_eq!(decoder.next_request(), Ok(None));
+    }
+
+    #[test]
+    fn rejects_what_is_not_an_rtsp_request() {
+        for (wire, error) in [
+            (
+                &b"GET / HTTP/1.1\r\nHost: cam\r\n\r\n"[..],
+                DecodeError::BadRequestLine,
+            ),
+            (
+                b"DESCRIBE rtsp://cam/live\r\n\r\n",
+                DecodeError::BadRequestLine,
+            ),
+            (
+                b"DESCRIBE rtsp://cam/live HTTP/1.1\r\n\r\n",
+                DecodeError::BadRequestLine,
+            ),
+            (
+                b"describe rtsp://cam/live RTSP/1.0",
+                DecodeError::NotRequest,
+            ),
+            (b"RTSP/1.0 200 OK\r\n\r\n", DecodeError::NotRequest),
+            (b"\x16\x03\x01\x02\x00", DecodeError::NotRequest),
+        ] {
+            let mut decoder = RequestDecoder::new();
+            decoder.push(wire);
+            assert_eq!(
+                decoder.next_request(),
+                Err(error),
+                "{}",
+                String::from_utf8_lossy(wire)
+            );
+        }
     }
 }
