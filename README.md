@@ -30,8 +30,8 @@ and `Shift-Tab`. The bottom line lists the keys of the current view.
    NAME           STATE            FOR       BITRATE    LOSS             JITTER  FPS    TREND
    studio-feed    ✖ down            0s     1119 kbps   10.9% ████████   56.3 ms   12    ████▆▆▅▅▅▅▅▆▆▇▅▆
 ▌  lobby          ▲ degraded        0s     1103 kbps    3.9% ███░░░░░   33.5 ms    9    ███████████▇▇▆▅▅
-   loading-dock   ● healthy         4s     7593 kbps    0.2% ░░░░░░░░    4.8 ms   15    ████████████████
-   parking-north  ● healthy         4s     3601 kbps    0.0% ░░░░░░░░    3.9 ms   15    ████████████████
+   loading-dock   ● healthy         4s     7593 kbps    0.2%             4.8 ms   15    ────────────────
+   parking-north  ● healthy         4s     3601 kbps    0.0%             3.9 ms   15    ────────────────
 ```
 
 Healthy streams recede so that the ones in trouble stand out. A healthy or
@@ -45,8 +45,8 @@ marks the selected row.
 
 | View | What it shows | Keys |
 |---|---|---|
-| Streams | One row per stream: its name, health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured. A bar after the loss fills as loss nears `loss_down_pct`, so a full bar means the stream is down by loss. When there is room, a strip under the table shows the selected stream's URL and small charts of its bitrate, loss and jitter | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
-| Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement | `j`/`k` show the next or previous stream |
+| Streams | One row per stream: its name, health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured. A bar after the loss fills as loss nears `loss_down_pct`, so a full bar means the stream is down by loss, and loss too small to fill a cell draws none. The trend is a flat `─` while the bitrate holds steady, and bars from zero once it moves. When there is room, a strip under the table shows the selected stream's URL and small charts of its bitrate, loss and jitter. The loss chart reaches up to `loss_down_pct` and the jitter chart up to `jitter_degraded_ms`, so a healthy stream's charts stay low | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
+| Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement. The loss and jitter charts reach up to the same limits as the strip's | `j`/`k` show the next or previous stream |
 | Events | The last 1000 health changes, newest first, in local time, with the measurement or reason behind each | `j`/`k` scroll |
 | History | One row per stream, in the Streams order: its downtime and incidents over the last 24 hours, 7 days and 30 days, as `maek history` counts them, and its last incident in local time | `j`/`k` select a stream |
 
