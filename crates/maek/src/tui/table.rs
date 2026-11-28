@@ -177,9 +177,9 @@ fn put(
         let (x, text) = match column.align {
             Align::Left => (x, fit(&cell.content, usize::from(width))),
             Align::Right => {
-                let overflow = x.saturating_sub(column.gap.saturating_sub(1));
+                let leftmost = x.saturating_sub(column.gap.saturating_sub(1));
                 let start = (x + width).saturating_sub(cell.width() as u16);
-                (start.max(overflow), cell.content.to_string())
+                (start.max(leftmost), cell.content.to_string())
             }
         };
         if x < area.right() {
