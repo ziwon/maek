@@ -1967,18 +1967,20 @@ fn loss_bar(screen: &[String], name: &str) -> String {
 }
 
 #[test]
-fn the_loss_bar_fills_at_the_down_threshold_so_a_full_bar_means_down_by_loss() {
+fn the_loss_bar_fills_at_the_down_threshold_and_shows_only_once_a_cell_fills() {
     let specs = || {
-        ["zero", "half", "edge", "over", "gone"]
+        ["zero", "low", "one", "half", "edge", "over", "gone"]
             .map(|name| StreamSpec::new(name, format!("rtsp://{name}/live")))
     };
-    for (limits, half, edge, over) in [
-        (Thresholds::default(), 5.0, 10.0, 10.5),
+    for (limits, low, one, half, edge, over) in [
+        (Thresholds::default(), 1.2, 1.25, 5.0, 10.0, 10.5),
         (
             Thresholds {
                 loss_down_pct: 20.0,
                 ..Thresholds::default()
             },
+            2.4,
+            2.5,
             10.0,
             20.0,
             21.0,
@@ -1986,6 +1988,8 @@ fn the_loss_bar_fills_at_the_down_threshold_so_a_full_bar_means_down_by_loss() {
     ] {
         let mut tui = Tui::limited(specs(), limits);
         tui.observe("zero", measured(900.0, 0.0), noon());
+        tui.observe("low", measured(900.0, low), noon());
+        tui.observe("one", measured(900.0, one), noon());
         tui.observe("half", measured(900.0, half), noon());
         tui.observe("edge", measured(900.0, edge), noon());
         tui.observe("over", measured(900.0, over), noon());
@@ -1997,7 +2001,9 @@ fn the_loss_bar_fills_at_the_down_threshold_so_a_full_bar_means_down_by_loss() {
         let buffer = tui.buffer(noon());
         let screen = lines(&buffer);
         for (name, bar) in [
-            ("zero", "░░░░░░░░"),
+            ("zero", "        "),
+            ("low", "        "),
+            ("one", "█░░░░░░░"),
             ("half", "████░░░░"),
             ("edge", "███████░"),
             ("over", "████████"),
