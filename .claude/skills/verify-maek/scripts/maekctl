@@ -46,7 +46,9 @@ usage: maekctl <command> [args]
   tui stop                            kill the tmux server this run started
   fixture rtp NAME -- ARGS...         start scripts/rtp_send.py ARGS in the background
   fixture camera NAME -- ARGS...      start scripts/fake_camera.py ARGS on a free port; prints the port
-  fixture port NAME                   print a camera fixture's port
+  fixture webhook NAME -- ARGS...     start scripts/webhook_sink.py ARGS on a free port; prints the port
+                                      and logs each POST to evidence/fixture-NAME.requests.jsonl
+  fixture port NAME                   print a camera or webhook fixture's port
   fixture stop NAME                   stop a fixture this run started
   cleanup                             stop everything this run started, delete scratch, keep evidence
 EOF
@@ -381,18 +383,20 @@ owned_fixture() {
 
 cmd_fixture() {
   load_run
-  local sub="${1:?usage: maekctl fixture rtp|camera|port|stop NAME ...}" name="${2:?fixture NAME required}"
+  local sub="${1:?usage: maekctl fixture rtp|camera|webhook|port|stop NAME ...}" name="${2:?fixture NAME required}"
   shift 2
   local pidfile="$SCR/fixtures/$name.pid" log="$EV/fixture-$name.log"
   case "$sub" in
-    rtp|camera)
+    rtp|camera|webhook)
       [[ "${1:-}" == "--" ]] && shift
       if [[ -e "$pidfile" ]] && owned_fixture "$(<"$pidfile")"; then die "fixture $name is already running"; fi
       local script extra=()
-      if [[ "$sub" == "rtp" ]]; then
-        script="$SCRIPTS/rtp_send.py"
-      else
-        script="$SCRIPTS/fake_camera.py"
+      case "$sub" in
+        rtp) script="$SCRIPTS/rtp_send.py" ;;
+        camera) script="$SCRIPTS/fake_camera.py" ;;
+        webhook) script="$SCRIPTS/webhook_sink.py" ;;
+      esac
+      if [[ "$sub" != "rtp" ]]; then
         rm -f "$SCR/fixtures/$name.port"
         : >"$EV/fixture-$name.requests.jsonl"
         extra=(--port-file "$SCR/fixtures/$name.port" --log "$EV/fixture-$name.requests.jsonl")
@@ -409,10 +413,10 @@ cmd_fixture() {
       done
       grep -q '^READY' "$log" || die "fixture $name did not report READY"
       head -n1 "$log"
-      if [[ "$sub" == "camera" ]]; then echo "port: $(<"$SCR/fixtures/$name.port")"; fi
+      if [[ "$sub" != "rtp" ]]; then echo "port: $(<"$SCR/fixtures/$name.port")"; fi
       ;;
     port)
-      [[ -s "$SCR/fixtures/$name.port" ]] || die "fixture $name has no port (cameras only)"
+      [[ -s "$SCR/fixtures/$name.port" ]] || die "fixture $name has no port (cameras and webhooks only)"
       cat "$SCR/fixtures/$name.port"
       ;;
     stop)
