@@ -3,6 +3,7 @@
 
 mod chrome;
 mod detail;
+mod events;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,8 @@ use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use anyhow::Result;
+use jiff::tz::TimeZone;
+use maek_core::model::{Observation, StreamId};
 use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -33,13 +36,14 @@ fn event_loop(
     monitor: &mut Monitor,
     mut source: Source,
 ) -> Result<()> {
+    let zone = TimeZone::system();
     let mut ui = Ui::default();
     loop {
         let now = SystemTime::now();
         for (id, observation) in source.drain() {
-            monitor.record(&id, observation, now);
+            observe(monitor, &mut ui, &id, observation, now);
         }
-        terminal.draw(|frame| draw(frame, monitor, &ui, now))?;
+        terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
 
         if !event::poll(POLL_PERIOD)? {
             continue;
@@ -53,21 +57,40 @@ fn event_loop(
     }
 }
 
+/// Records one observation, keeping a scrolled events view on the rows it
+/// shows when a new change lands at the top.
+fn observe(
+    monitor: &mut Monitor,
+    ui: &mut Ui,
+    id: &StreamId,
+    observation: Observation,
+    at: SystemTime,
+) {
+    let changed = monitor
+        .record(id, observation, at)
+        .is_some_and(|(_, change)| change.is_some());
+    if changed && ui.events_scroll > 0 {
+        ui.events_scroll = (ui.events_scroll + 1).min(monitor.transitions().len() - 1);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum View {
     #[default]
     Streams,
     Detail,
+    Events,
 }
 
 /// In tab order. A view's number key is its position here, plus one.
-const VIEWS: [View; 2] = [View::Streams, View::Detail];
+const VIEWS: [View; 3] = [View::Streams, View::Detail, View::Events];
 
 impl View {
     fn title(self) -> &'static str {
         match self {
             Self::Streams => "Streams",
             Self::Detail => "Detail",
+            Self::Events => "Events",
         }
     }
 }
@@ -79,6 +102,9 @@ struct Ui {
     /// when the sort order changes.
     selected: usize,
     sort: SortKey,
+    /// How many of the newest changes are scrolled off the top of the events
+    /// view.
+    events_scroll: usize,
 }
 
 impl Ui {
@@ -90,9 +116,9 @@ impl Ui {
             }
             KeyCode::Esc if self.view == View::Streams => return ControlFlow::Break(()),
             KeyCode::Esc => self.view = View::Streams,
-            KeyCode::Char(digit @ '1'..='2') => self.view = VIEWS[digit as usize - '1' as usize],
-            KeyCode::Tab => self.view = cycle(&VIEWS, self.view, 1),
-            KeyCode::BackTab => self.view = cycle(&VIEWS, self.view, VIEWS.len() - 1),
+            KeyCode::Char(digit @ '1'..='3') => self.show(VIEWS[digit as usize - '1' as usize]),
+            KeyCode::Tab => self.show(cycle(&VIEWS, self.view, 1)),
+            KeyCode::BackTab => self.show(cycle(&VIEWS, self.view, VIEWS.len() - 1)),
             KeyCode::Enter if self.view == View::Streams => self.view = View::Detail,
             KeyCode::Char('s') if self.view == View::Streams => self.sort = self.sort.next(),
             KeyCode::Down | KeyCode::Char('j') => self.step(monitor, true),
@@ -102,7 +128,24 @@ impl Ui {
         ControlFlow::Continue(())
     }
 
+    /// Selecting the events view shows the newest change first.
+    fn show(&mut self, view: View) {
+        if view == View::Events {
+            self.events_scroll = 0;
+        }
+        self.view = view;
+    }
+
     fn step(&mut self, monitor: &Monitor, down: bool) {
+        if self.view == View::Events {
+            let oldest = monitor.transitions().len().saturating_sub(1);
+            self.events_scroll = if down {
+                (self.events_scroll + 1).min(oldest)
+            } else {
+                self.events_scroll.saturating_sub(1)
+            };
+            return;
+        }
         let order = streams::order(monitor.streams(), self.sort);
         let Some(row) = order.iter().position(|&index| index == self.selected) else {
             return;
@@ -122,7 +165,7 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, by: usize) -> T {
     all[(at + by) % all.len()]
 }
 
-fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime) {
+fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &TimeZone) {
     let [summary_area, tabs_area, body, help_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -143,6 +186,18 @@ fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime) {
             if let Some(stream) = monitor.streams().get(ui.selected) {
                 detail::render(frame, body, stream, now);
             }
+        }
+        View::Events => {
+            if ui.events_scroll > 0 {
+                let changes = if ui.events_scroll == 1 {
+                    "change"
+                } else {
+                    "changes"
+                };
+                let note = chrome::note(format!("{} newer {changes} above", ui.events_scroll));
+                frame.render_widget(note, tabs_area);
+            }
+            events::render(frame, body, monitor, ui.events_scroll, now, zone);
         }
     }
     frame.render_widget(chrome::help(ui.view), help_area);

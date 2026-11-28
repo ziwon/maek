@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use jiff::tz::{TimeZone, offset};
 use maek_core::health::Thresholds;
-use maek_core::model::{Observation, Sample, StreamSpec, Unmeasured, Unreachable};
+use maek_core::model::{Sample, StreamSpec, Unmeasured, Unreachable};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -9,10 +10,12 @@ use ratatui::style::{Color, Modifier};
 
 use super::*;
 
-/// 2026-11-28T04:05:06Z.
+/// 2026-11-28T04:05:06Z, which is 13:05:06 in [`SEOUL`].
 fn noon() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_838_706)
 }
+
+const SEOUL: TimeZone = TimeZone::fixed(offset(9));
 
 fn sample(bitrate_kbps: f64, loss_pct: f64, fps: Option<f64>) -> Observation {
     Observation::Measured(Sample {
@@ -35,6 +38,7 @@ fn measured(bitrate_kbps: f64, loss_pct: f64) -> Observation {
 struct Tui {
     monitor: Monitor,
     ui: Ui,
+    zone: TimeZone,
 }
 
 impl Tui {
@@ -50,6 +54,7 @@ impl Tui {
         Self {
             monitor: Monitor::new(specs, Thresholds::default()),
             ui: Ui::default(),
+            zone: SEOUL,
         }
     }
 
@@ -69,7 +74,7 @@ impl Tui {
             .find(|stream| stream.spec.name == name)
             .map(|stream| stream.spec.id.clone())
             .unwrap();
-        self.monitor.record(&id, observation, at);
+        observe(&mut self.monitor, &mut self.ui, &id, observation, at);
     }
 
     fn press(&mut self, codes: impl IntoIterator<Item = KeyCode>) -> ControlFlow<()> {
@@ -91,7 +96,7 @@ impl Tui {
     fn buffer(&self, now: SystemTime) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         terminal
-            .draw(|frame| draw(frame, &self.monitor, &self.ui, now))
+            .draw(|frame| draw(frame, &self.monitor, &self.ui, now, &self.zone))
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -143,6 +148,20 @@ fn column(lines: &[String], title: &str, width: usize) -> Vec<String> {
             cell.trim_end().to_owned()
         })
         .filter(|cell| !cell.is_empty())
+        .collect()
+}
+
+/// The rows below the header that starts with `first_title`, with runs of
+/// spaces collapsed.
+fn rows(lines: &[String], first_title: &str) -> Vec<String> {
+    let header = lines
+        .iter()
+        .position(|line| line.starts_with(first_title))
+        .unwrap_or_else(|| panic!("no {first_title} header in {lines:#?}"));
+    lines[header + 1..lines.len() - 1]
+        .iter()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|row| !row.is_empty())
         .collect()
 }
 
@@ -205,7 +224,7 @@ fn no_view_shows_credentials() {
     let mut tui = Tui::cameras();
     tui.observe("lobby", measured(4000.0, 0.1), noon());
     tui.observe("lobby", measured(4000.0, 3.0), noon());
-    for view in ['1', '2'] {
+    for view in ['1', '2', '3'] {
         let _ = tui.press([KeyCode::Char(view)]);
         let screen = tui.screen(noon()).concat();
         assert!(!screen.contains("hunter2"), "view {view}: {screen}");
@@ -240,12 +259,15 @@ fn trend_shows_only_the_most_recent_observations() {
 #[test]
 fn tab_line_names_every_view_and_marks_the_active_one_in_color() {
     let mut tui = Tui::cameras();
-    for (key, active) in [('1', "1 Streams"), ('2', "2 Detail")] {
+    for (key, active) in [('1', "1 Streams"), ('2', "2 Detail"), ('3', "3 Events")] {
         let _ = tui.press([KeyCode::Char(key)]);
         let buffer = tui.buffer(noon());
         let tabs = &lines(&buffer)[1];
-        assert!(tabs.starts_with(" 1 Streams   2 Detail "), "{tabs}");
-        for title in ["1 Streams", "2 Detail"] {
+        assert!(
+            tabs.starts_with(" 1 Streams   2 Detail   3 Events "),
+            "{tabs}"
+        );
+        for title in ["1 Streams", "2 Detail", "3 Events"] {
             let cell = &buffer[(tabs.find(title).unwrap() as u16, 1)];
             assert_eq!(cell.bg == Color::Cyan, title == active, "{title} in {tabs}");
             assert!(!cell.modifier.contains(Modifier::REVERSED));
@@ -258,7 +280,7 @@ fn keys_switch_views() {
     let active = |tui: &Tui| {
         let buffer = tui.buffer(noon());
         let tabs = &lines(&buffer)[1];
-        ["Streams", "Detail"]
+        ["Streams", "Detail", "Events"]
             .into_iter()
             .find(|title| buffer[(tabs.find(title).unwrap() as u16, 1)].bg == Color::Cyan)
             .unwrap()
@@ -267,13 +289,18 @@ fn keys_switch_views() {
     assert_eq!(active(&tui), "Streams");
     for (code, expected) in [
         (KeyCode::Char('2'), "Detail"),
+        (KeyCode::Char('3'), "Events"),
         (KeyCode::Char('1'), "Streams"),
         (KeyCode::Tab, "Detail"),
+        (KeyCode::Tab, "Events"),
         (KeyCode::Tab, "Streams"),
+        (KeyCode::BackTab, "Events"),
         (KeyCode::BackTab, "Detail"),
         (KeyCode::Esc, "Streams"),
         (KeyCode::Enter, "Detail"),
         (KeyCode::Enter, "Detail"),
+        (KeyCode::Char('3'), "Events"),
+        (KeyCode::Enter, "Events"),
         (KeyCode::Esc, "Streams"),
     ] {
         assert!(tui.press([code]).is_continue(), "{code:?}");
@@ -284,7 +311,7 @@ fn keys_switch_views() {
 #[test]
 fn esc_quits_only_from_streams_and_q_or_ctrl_c_always_quit() {
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    for view in ['1', '2'] {
+    for view in ['1', '2', '3'] {
         let mut tui = Tui::cameras();
         let _ = tui.press([KeyCode::Char(view)]);
         assert!(
@@ -307,9 +334,10 @@ fn help_line_lists_the_keys_of_the_current_view() {
     for (key, help) in [
         (
             '1',
-            " q quit   ↑/↓ select   enter detail   s sort   tab/1-2 view",
+            " q quit   ↑/↓ select   enter detail   s sort   tab/1-3 view",
         ),
-        ('2', " q quit   ↑/↓ stream   esc back   tab/1-2 view"),
+        ('2', " q quit   ↑/↓ stream   esc back   tab/1-3 view"),
+        ('3', " q quit   ↑/↓ scroll   esc back   tab/1-3 view"),
     ] {
         let _ = tui.press([KeyCode::Char(key)]);
         let screen = tui.screen(noon());
@@ -377,7 +405,7 @@ fn sort_belongs_to_the_streams_view() {
     let mut tui = Tui::cameras();
     let _ = tui.type_keys("2s");
     assert!(!tui.screen(noon()).concat().contains("sorted by"));
-    let _ = tui.type_keys("1");
+    let _ = tui.type_keys("3s1");
     assert!(tui.screen(noon())[1].contains("sorted by config order"));
 }
 
@@ -602,6 +630,160 @@ fn detail_says_rtp_streams_have_no_frame_rate() {
         line(&screen, " fps ").trim_end(),
         " fps      25   min 25   max 25"
     );
+}
+
+#[test]
+fn events_list_changes_newest_first_in_local_time() {
+    let mut tui = Tui::cameras();
+    let two_days_ago = noon() - Duration::from_secs(2 * 86_400);
+    tui.observe("lobby", measured(4000.0, 0.1), two_days_ago);
+    tui.observe(
+        "lobby",
+        measured(4000.0, 0.15),
+        noon() - Duration::from_secs(61),
+    );
+    tui.observe(
+        "lobby",
+        measured(4000.0, 3.0),
+        noon() - Duration::from_secs(60),
+    );
+    tui.observe(
+        "dock",
+        Observation::Unreachable(Unreachable::Timeout),
+        noon(),
+    );
+    let _ = tui.type_keys("3");
+
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert_eq!(
+        rows(&screen, "TIME"),
+        [
+            "13:05:06 dock unknown -> down timed out",
+            "13:04:06 lobby healthy -> degraded bitrate=4000kbps loss=3.00% jitter=2.5ms fps=30.0",
+            "2026-11-26 13:05:06 lobby unknown -> healthy bitrate=4000kbps loss=0.10% jitter=2.5ms fps=30.0",
+        ]
+    );
+    assert_eq!(screen[2].split_whitespace().next(), Some("TIME"));
+    for (change, color) in [
+        ("unknown -> down", Color::Red),
+        ("healthy -> degraded", Color::Yellow),
+        ("unknown -> healthy", Color::Green),
+    ] {
+        let y = screen
+            .iter()
+            .position(|line| line.contains(change))
+            .unwrap();
+        let x = screen[y].find(change).unwrap();
+        let x = screen[y][..x].chars().count() as u16;
+        assert_eq!(buffer[(x, y as u16)].fg, color, "{change}");
+    }
+}
+
+#[test]
+fn events_decide_today_in_the_shown_zone() {
+    // 2026-11-27T20:00:00Z is the evening before in UTC, and 05:00 on the
+    // same day as now in Seoul.
+    let evening = noon() - Duration::from_secs(8 * 3600 + 5 * 60 + 6);
+    let mut tui = Tui::cameras();
+    tui.observe("lobby", measured(4000.0, 0.1), evening);
+    let _ = tui.type_keys("3");
+    assert!(rows(&tui.screen(noon()), "TIME")[0].starts_with("05:00:00 lobby"));
+
+    tui.zone = TimeZone::unknown();
+    let screen = tui.screen(noon());
+    assert!(screen[2].starts_with("TIME (UTC)"), "{}", screen[2]);
+    assert!(rows(&screen, "TIME")[0].starts_with("2026-11-27 20:00:00 lobby"));
+}
+
+#[test]
+fn events_without_changes_say_so() {
+    let mut tui = Tui::cameras();
+    let _ = tui.type_keys("3");
+    assert_eq!(tui.screen(noon())[2].trim_end(), " no health changes yet");
+}
+
+/// Thirty changes on lobby, one a second, the newest at 13:04:35.
+fn thirty_changes() -> Tui {
+    let mut tui = Tui::cameras();
+    for i in 0..30 {
+        let loss = if i % 2 == 0 { 0.1 } else { 3.0 };
+        tui.observe(
+            "lobby",
+            measured(4000.0, loss),
+            noon() - Duration::from_secs(60 - i),
+        );
+    }
+    let _ = tui.type_keys("3");
+    tui
+}
+
+fn top_event(tui: &Tui) -> String {
+    rows(&tui.screen(noon()), "TIME")[0][..8].to_owned()
+}
+
+#[test]
+fn up_and_down_scroll_the_events_and_stop_at_the_ends() {
+    let mut tui = thirty_changes();
+    assert_eq!(rows(&tui.screen(noon()), "TIME").len(), 20);
+    for (keys, top) in [
+        ("", "13:04:35"),
+        ("jjj", "13:04:32"),
+        ("k", "13:04:33"),
+        ("kkkkkkkkkk", "13:04:35"),
+    ] {
+        let _ = tui.type_keys(keys);
+        assert_eq!(top_event(&tui), top, "after {keys:?}");
+    }
+    let _ = tui.type_keys(&"j".repeat(100));
+    assert_eq!(
+        rows(&tui.screen(noon()), "TIME"),
+        ["13:04:06 lobby unknown -> healthy bitrate=4000kbps loss=0.10% jitter=2.5ms fps=30.0"]
+    );
+}
+
+#[test]
+fn a_new_change_keeps_a_scrolled_events_view_in_place() {
+    let mut tui = thirty_changes();
+    let at = |second: u64| noon() - Duration::from_secs(10 - second);
+    tui.observe("lobby", measured(4000.0, 0.1), at(0));
+    assert_eq!(top_event(&tui), "13:04:56");
+
+    let _ = tui.type_keys("jj");
+    assert_eq!(top_event(&tui), "13:04:34");
+    tui.observe("lobby", measured(4000.0, 3.0), at(1));
+    tui.observe("lobby", measured(4000.0, 3.5), at(2));
+    tui.observe("lobby", measured(4000.0, 0.1), at(3));
+    assert_eq!(top_event(&tui), "13:04:34");
+    let screen = tui.screen(noon());
+    assert!(
+        screen[1].trim_end().ends_with("4 newer changes above"),
+        "{}",
+        screen[1]
+    );
+    for top in ["13:04:35", "13:04:56", "13:04:57", "13:04:59", "13:04:59"] {
+        let _ = tui.type_keys("k");
+        assert_eq!(top_event(&tui), top);
+    }
+}
+
+#[test]
+fn selecting_the_events_view_starts_at_the_newest_change() {
+    let mut tui = thirty_changes();
+    let _ = tui.type_keys("j");
+    let screen = tui.screen(noon());
+    assert!(
+        screen[1].trim_end().ends_with("1 newer change above"),
+        "{}",
+        screen[1]
+    );
+    let _ = tui.type_keys("jj3");
+    assert_eq!(top_event(&tui), "13:04:35");
+    assert!(!tui.screen(noon())[1].contains("above"));
+
+    let _ = tui.type_keys("jj2");
+    let _ = tui.press([KeyCode::Tab]);
+    assert_eq!(top_event(&tui), "13:04:35");
 }
 
 #[test]
