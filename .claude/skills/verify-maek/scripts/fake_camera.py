@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """A fake RTSP camera, to drive maek's rtsp:// collector.
 
-Verification fixture only. It speaks enough RTSP/1.0 for DESCRIBE, SETUP
-(TCP-interleaved transport), PLAY, OPTIONS, GET_PARAMETER and TEARDOWN, then
-streams synthetic RTP on the interleaved channel the client asked for. The
-SDP lists an audio track before the video track, so a client that measures
-"the first video track" has to pick the second m= line.
+Verification fixture only. It speaks enough RTSP/1.0 for DESCRIBE, SETUP,
+PLAY, OPTIONS, GET_PARAMETER and TEARDOWN, then streams synthetic RTP,
+interleaved on the connection or, with --transport udp, to the UDP ports
+the client offered. The SDP lists an audio track before the video track, so
+a client that measures "the first video track" has to pick the second m=
+line.
 
 Modes:
   open           no auth, streams after PLAY
@@ -22,6 +23,7 @@ Authorization header is never logged, only whether it verified.
 """
 
 import argparse
+import errno
 import hashlib
 import json
 import re
@@ -98,12 +100,39 @@ class Handler(socketserver.BaseRequestHandler):
         self.stop = threading.Event()
         self.nonce = secrets.token_hex(8)
         self.channel = 0
+        self.udp = None
         self.session = None
         self.streaming = False
         self.buffer = b""
 
     def finish(self):
         self.stop.set()
+        if self.udp:
+            for sock in self.udp:
+                sock.close()
+
+    def setup_udp(self, even: int, odd: int) -> str:
+        local = self.conn.getsockname()[0]
+        for _ in range(32):
+            first = socket.socket(self.conn.family, socket.SOCK_DGRAM)
+            other = socket.socket(self.conn.family, socket.SOCK_DGRAM)
+            try:
+                first.bind((local, 0))
+                port = first.getsockname()[1]
+                other.bind((local, port ^ 1))
+                rtp, rtcp = (first, other) if port % 2 == 0 else (other, first)
+                rtp.connect((self.client_address[0], even))
+                rtcp.connect((self.client_address[0], odd))
+            except OSError as error:
+                first.close()
+                other.close()
+                if error.errno == errno.EADDRINUSE:
+                    continue
+                raise
+            self.udp = rtp, rtcp
+            return (f"RTP/AVP;unicast;client_port={even}-{odd};server_port="
+                    f"{rtp.getsockname()[1]}-{rtcp.getsockname()[1]};ssrc={SSRC:08X}")
+        raise OSError(errno.EADDRINUSE, "no RTP/RTCP port pair available")
 
     def send(self, data: bytes) -> bool:
         try:
@@ -211,16 +240,24 @@ class Handler(socketserver.BaseRequestHandler):
             return "200"
         if method == "SETUP":
             transport = headers.get("transport", "")
-            if mode == "setup-refused" or "TCP" not in transport.upper():
+            selected = None
+            if mode != "setup-refused" and self.server.options.transport == "udp":
+                match = re.fullmatch(r"RTP/AVP;unicast;client_port=(\d+)-(\d+)", transport, re.I)
+                if match:
+                    even, odd = map(int, match.groups())
+                    if 0 < even < odd <= 65535 and even % 2 == 0 and odd == even + 1:
+                        selected = self.setup_udp(even, odd)
+            elif mode != "setup-refused" and "TCP" in transport.upper():
+                match = re.search(r"interleaved=(\d+)(?:-(\d+))?", transport)
+                self.channel = int(match.group(1)) if match else 0
+                selected = f"RTP/AVP/TCP;unicast;interleaved={self.channel}-{self.channel + 1}"
+            if selected is None:
                 self.reply(cseq, "461 Unsupported Transport")
                 return "461"
-            match = re.search(r"interleaved=(\d+)(?:-(\d+))?", transport)
-            self.channel = int(match.group(1)) if match else 0
-            rtcp = self.channel + 1
             self.session = secrets.token_hex(4)
             self.reply(cseq, "200 OK",
                        f"Session: {self.session};timeout={self.server.options.session_timeout}\r\n"
-                       f"Transport: RTP/AVP/TCP;unicast;interleaved={self.channel}-{rtcp}\r\n")
+                       f"Transport: {selected}\r\n")
             return "200"
         if method == "PLAY":
             if not self.session:
@@ -259,6 +296,14 @@ class Handler(socketserver.BaseRequestHandler):
             timestamp = int(number * 90_000 / options.rate) & 0xFFFFFFFF
             packet = struct.pack("!BBHII", 0x80, (0x80 if marker else 0) | 96, number & 0xFFFF, timestamp, SSRC)
             packet += filler
+            if self.udp:
+                try:
+                    self.udp[0].send(packet)
+                    if index % 50 == 0:
+                        self.udp[1].send(struct.pack("!BBHI", 0x80, 201, 1, SSRC))
+                except OSError:
+                    return
+                continue
             frame = b"$" + bytes([self.channel]) + struct.pack("!H", len(packet)) + packet
             if index % 50 == 0:
                 # A frame on the RTCP channel, which a client must not count as media.
@@ -271,6 +316,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     parser.add_argument("--mode", choices=MODES, default="open")
+    parser.add_argument("--transport", choices=("tcp", "udp"), default="tcp",
+                        help="tcp (default): RTP interleaved on the RTSP connection; udp: RTP and RTCP "
+                             "to the client_port pair SETUP offers, from a server_port pair. "
+                             "SETUP asking for the other one gets 461")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 picks a free port")
     parser.add_argument("--port-file", help="write the bound port here once listening")
