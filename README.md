@@ -22,16 +22,39 @@ Status: early.
 The TUI has four views. Switch between them with `1` to `4`, or with `Tab`
 and `Shift-Tab`. The bottom line lists the keys of the current view.
 
+```text
+ maek   6 streams   4 healthy · 1 degraded · 1 down                                   16.5 Mbps    01:39:02
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+ streams   detail   events   history                                                              by health
+
+   NAME           STATE            FOR       BITRATE    LOSS             JITTER  FPS    TREND
+   studio-feed    ✖ down            0s     1119 kbps   10.9% ████████   56.3 ms   12    ████▆▆▅▅▅▅▅▆▆▇▅▆
+▌  lobby          ▲ degraded        0s     1103 kbps    3.9% ███░░░░░   33.5 ms    9    ███████████▇▇▆▅▅
+   loading-dock   ● healthy         4s     7593 kbps    0.2% ░░░░░░░░    4.8 ms   15    ████████████████
+   parking-north  ● healthy         4s     3601 kbps    0.0% ░░░░░░░░    3.9 ms   15    ████████████████
+```
+
+Healthy streams recede so that the ones in trouble stand out. A healthy or
+unknown row is dim, a degraded, unmeasured or down row is in its health's
+colour, and a paused row is gray. The colours are the terminal's own named
+colours, and every state keeps its symbol and word, so nothing depends on
+colour alone. With `NO_COLOR` set, maek draws no colour, only bold and dim.
+The top line counts the streams in each health, sums the bitrates they
+measure now, and gives the time, which in a replay is capture time. A bar `▌`
+marks the selected row.
+
 | View | What it shows | Keys |
 |---|---|---|
-| Streams | One row per stream: health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
+| Streams | One row per stream: its name, health, how long it has held it, bitrate, loss, jitter, fps, a bitrate trend, and the URL or the reason nothing was measured. A bar after the loss fills as loss nears `loss_down_pct`, so a full bar means the stream is down by loss. When there is room, a strip under the table shows the selected stream's URL and small charts of its bitrate, loss and jitter | `j`/`k` or arrows select a stream, `Enter` opens it in Detail, `s` changes the sort order, `a` adds a stream, `d` removes the selected one, `p` pauses or resumes it |
 | Detail | The selected stream's URL, health, and reason, with charts of bitrate, loss, jitter, and fps over its last 120 observations, each with the latest value, min, and max. A gap in a chart is an observation without a measurement | `j`/`k` show the next or previous stream |
 | Events | The last 1000 health changes, newest first, in local time, with the measurement or reason behind each | `j`/`k` scroll |
 | History | One row per stream, in the Streams order: its downtime and incidents over the last 24 hours, 7 days and 30 days, as `maek history` counts them, and its last incident in local time | `j`/`k` select a stream |
 
 `s` cycles the Streams order through config order, health (worst first),
 name, loss, and bitrate (largest first). The selection stays on the same
-stream when the order changes. While Events is scrolled, new changes leave the
+stream when the order changes. A terminal too narrow for every column leaves
+out the trend first, then the loss bar, fps and jitter, each whole. Names
+longer than 24 cells end in `…`, and the strip and Detail show them whole. While Events is scrolled, new changes leave the
 rows on screen where they are, and the tab line counts the newer changes
 above. Selecting Events again shows the newest change.
 
@@ -72,7 +95,7 @@ health changes stay in the Events view, under its URL.
 `p` pauses the selected stream, and `p` again resumes it. maek stops
 collecting a paused stream: it closes the RTSP session, or stops listening on
 the `rtp://` address. The row reads `⏸ paused` in gray, `FOR` counts the
-pause, the summary counts paused streams, and sorting by health lists them
+pause, the top line counts paused streams, and sorting by health lists them
 after healthy ones. A resumed stream is `unknown` until its next observation.
 Each pause and resume shows in the Events view with `operator` as its cause.
 
