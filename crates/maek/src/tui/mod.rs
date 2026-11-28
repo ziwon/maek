@@ -22,6 +22,7 @@ use maek_core::health::Health;
 use maek_core::model::{Observation, StreamId};
 use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
 use ratatui::text::Text;
 use ratatui::{DefaultTerminal, Frame};
 
@@ -358,7 +359,7 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, by: usize) -> T {
     all[(at + by) % all.len()]
 }
 
-/// Every view draws under the same header, rule and tab line, and over the
+/// Every view draws in the Views panel, under the header and over the
 /// notices and the help line.
 fn draw(
     frame: &mut Frame,
@@ -372,61 +373,69 @@ fn draw(
     let notices = chrome::notices(&ui.trouble, theme);
     let selected = monitor.streams().get(ui.selected);
     let streams_view = ui.view == View::Streams && selected.is_some();
-    let panels::Areas {
-        header,
-        rule,
-        tabs,
-        views: body,
-        strip,
-        notices: notices_area,
-        help,
-    } = panels::areas(
+    let areas = panels::areas(
         frame.area(),
         monitor.streams().len(),
         notices.len() as u16,
         streams_view,
     );
-    frame.render_widget(chrome::header(monitor, now, zone, theme, width), header);
-    frame.render_widget(chrome::rule(theme, width), rule);
-    frame.render_widget(chrome::tabs(ui.view, theme), tabs);
-    frame.render_widget(Text::from(notices), notices_area);
+    let header = chrome::header(monitor, now, zone, theme, width);
+    frame.render_widget(header, areas.header);
+    frame.render_widget(Text::from(notices), areas.notices);
 
+    let note = views_note(ui, now, zone).map_or_else(Vec::new, |note| chrome::note(note, theme));
+    let inside = panels::panel(
+        frame,
+        areas.views,
+        chrome::tabs(ui.view, theme),
+        note,
+        theme,
+    );
+    // A cell of space keeps the selection bar off the border.
+    let body = Rect {
+        x: inside.x + 1,
+        width: inside.width.saturating_sub(1),
+        ..inside
+    };
     match ui.view {
         View::Streams => {
-            let note = chrome::note(format!("by {}", ui.sort.label()), theme);
-            frame.render_widget(note, tabs);
             streams::render(frame, body, monitor, ui.selected, ui.sort, now, theme);
-            if let (Some(area), Some(stream)) = (strip, selected) {
+            if let (Some(area), Some(stream)) = (areas.strip, selected) {
                 streams::render_strip(frame, area, stream, now, monitor.thresholds(), theme);
             }
         }
         View::Detail => {
-            if let Some(stream) = monitor.streams().get(ui.selected) {
+            if let Some(stream) = selected {
                 detail::render(frame, body, stream, now, monitor.thresholds(), theme);
             }
         }
-        View::Events => {
-            if ui.events_scroll > 0 {
-                let changes = if ui.events_scroll == 1 {
-                    "change"
-                } else {
-                    "changes"
-                };
-                let note = format!("{} newer {changes} above", ui.events_scroll);
-                frame.render_widget(chrome::note(note, theme), tabs);
-            }
-            events::render(frame, body, monitor, ui.events_scroll, now, zone, theme);
-        }
-        View::History => {
-            if let Some(at) = ui.past.as_of() {
-                let as_of = chrome::clock(at, zone, chrome::local_date(now, zone));
-                frame.render_widget(chrome::note(format!("as of {as_of}"), theme), tabs);
-            }
-            history::render(frame, body, monitor, ui, now, zone, theme);
-        }
+        View::Events => events::render(frame, body, monitor, ui.events_scroll, now, zone, theme),
+        View::History => history::render(frame, body, monitor, ui, now, zone, theme),
     }
     match &ui.prompt {
-        Some(asking) => prompt::render(frame, help, asking, selected, theme),
-        None => frame.render_widget(chrome::help(ui.view, theme, width), help),
+        Some(asking) => prompt::render(frame, areas.help, asking, selected, theme),
+        None => frame.render_widget(chrome::help(ui.view, theme, width), areas.help),
+    }
+}
+
+/// What the Views panel's border says about the view in it: the Streams
+/// order, how far Events is scrolled, or the time the History numbers reach.
+fn views_note(ui: &Ui, now: SystemTime, zone: &TimeZone) -> Option<String> {
+    match ui.view {
+        View::Streams => Some(format!("by {}", ui.sort.label())),
+        View::Detail => None,
+        View::Events => {
+            let changes = if ui.events_scroll == 1 {
+                "change"
+            } else {
+                "changes"
+            };
+            (ui.events_scroll > 0).then(|| format!("{} newer {changes} above", ui.events_scroll))
+        }
+        View::History => {
+            let today = chrome::local_date(now, zone);
+            let as_of = ui.past.as_of()?;
+            Some(format!("as of {}", chrome::clock(as_of, zone, today)))
+        }
     }
 }

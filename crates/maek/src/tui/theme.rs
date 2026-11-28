@@ -53,7 +53,7 @@ impl Theme {
 
     /// The active tab.
     pub fn active(self) -> Style {
-        Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        self.strong()
     }
 
     /// Trouble the user has to act on: a notice, or an input maek refused.

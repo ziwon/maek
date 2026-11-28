@@ -81,7 +81,8 @@ impl Tui {
             ui: Ui::default(),
             zone: SEOUL,
             theme: Theme::new(true),
-            width: 120,
+            // The views get 120 cells inside the panel's borders and space.
+            width: 123,
             height: 24,
             client,
             requests,
@@ -120,8 +121,8 @@ impl Tui {
         self.ui.past.tick(open, &self.history, at);
     }
 
-    /// Ticks at `at` until the History view shows a new read, and returns the
-    /// screen.
+    /// Ticks at `at` until the History view shows a new read, and returns
+    /// what the view draws.
     fn history_read(&mut self, at: SystemTime) -> Vec<String> {
         let before = self.ui.past.as_of();
         let started = std::time::Instant::now();
@@ -131,7 +132,7 @@ impl Tui {
             std::thread::sleep(Duration::from_millis(5));
             self.history_tick(at);
         }
-        self.screen(at)
+        self.view(at)
     }
 
     /// Records one observation from the source for each stream it simulates,
@@ -198,10 +199,27 @@ impl Tui {
         lines(&self.buffer(now))
     }
 
-    /// The rows that start with the selection bar.
+    /// What the current view draws, in the area the Views panel gives it.
+    fn view_buffer(&self, now: SystemTime) -> Buffer {
+        let buffer = self.buffer(now);
+        crop(&buffer, views(&buffer))
+    }
+
+    fn view(&self, now: SystemTime) -> Vec<String> {
+        lines(&self.view_buffer(now))
+    }
+
+    /// The Views panel's top border, which ends with what it notes about
+    /// the view.
+    fn border(&self, now: SystemTime) -> String {
+        let screen = self.screen(now);
+        screen[views_border(&screen)].clone()
+    }
+
+    /// The rows of the view that start with the selection bar.
     fn selected(&self, now: SystemTime) -> Vec<String> {
-        let screen = self.screen(now).into_iter();
-        screen.filter(|line| line.starts_with('▌')).collect()
+        let view = self.view(now).into_iter();
+        view.filter(|line| line.starts_with('▌')).collect()
     }
 }
 
@@ -213,6 +231,36 @@ fn lines(buffer: &Buffer) -> Vec<String> {
                 .collect::<String>()
         })
         .collect()
+}
+
+/// The top border of the Views panel, which names the views.
+fn views_border(screen: &[String]) -> usize {
+    screen
+        .iter()
+        .position(|line| line.starts_with("╭─ 1 streams "))
+        .unwrap_or_else(|| panic!("no Views panel in {screen:#?}"))
+}
+
+/// Where the views draw: inside the Views panel, from the cell after the
+/// space at its left border.
+fn views(buffer: &Buffer) -> Rect {
+    let screen = lines(buffer);
+    let top = views_border(&screen);
+    let inside = screen[top + 1..]
+        .iter()
+        .position(|line| line.starts_with('╰'))
+        .unwrap_or_else(|| panic!("the Views panel has no bottom in {screen:#?}"));
+    Rect::new(2, top as u16 + 1, buffer.area.width - 3, inside as u16)
+}
+
+fn crop(buffer: &Buffer, area: Rect) -> Buffer {
+    let mut cropped = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+    for y in 0..area.height {
+        for x in 0..area.width {
+            cropped[(x, y)] = buffer[(area.x + x, area.y + y)].clone();
+        }
+    }
+    cropped
 }
 
 fn line<'a>(lines: &'a [String], needle: &str) -> &'a str {
@@ -294,6 +342,7 @@ fn streams_view_renders_every_kind_of_row() {
     assert!(summary.contains("1 unknown"), "{summary}");
     assert!(!summary.contains("degraded"), "{summary}");
 
+    let screen = tui.view(noon());
     let lobby = line(&screen, "lobby");
     for cell in [
         "● healthy",
@@ -422,12 +471,37 @@ fn a_narrow_header_drops_the_total_bitrate_then_the_time() {
 }
 
 #[test]
-fn a_thin_rule_separates_the_header_from_the_tabs_with_a_cell_of_margin() {
+fn the_views_draw_in_a_dim_rounded_panel_whose_top_border_names_them() {
     let mut tui = Tui::cameras();
     tui.width = 108;
+    tui.height = 11;
     let buffer = tui.buffer(noon());
-    assert_eq!(lines(&buffer)[1], format!(" {} ", "─".repeat(106)));
-    assert!(buffer[(1, 1)].modifier.contains(Modifier::DIM));
+    let screen = lines(&buffer);
+    let tabs = "╭─ 1 streams ─ 2 detail ─ 3 events ─ 4 history ";
+    let note = " by config order ─╮";
+    let rule = "─".repeat(108 - tabs.chars().count() - note.chars().count());
+    assert_eq!(screen[1], format!("{tabs}{rule}{note}"));
+    for row in &screen[2..9] {
+        assert!(row.starts_with("│ ") && row.ends_with('│'), "{row}");
+    }
+    assert_eq!(screen[9], format!("╰{}╯", "─".repeat(106)));
+    for (x, y) in [
+        (0, 1),
+        (1, 1),
+        (60, 1),
+        (107, 1),
+        (0, 5),
+        (107, 5),
+        (0, 9),
+        (50, 9),
+    ] {
+        let cell = &buffer[(x, y)];
+        assert_eq!(
+            (cell.fg, cell.modifier),
+            (Color::Reset, Modifier::DIM),
+            "{x},{y}"
+        );
+    }
 }
 
 #[test]
@@ -452,7 +526,7 @@ fn for_column_shows_time_in_current_health() {
         (2 * 3600 + 5 * 60, "2h05m"),
         ((4 * 24 + 3) * 3600, "4d03h"),
     ] {
-        let screen = tui.screen(start + Duration::from_secs(elapsed));
+        let screen = tui.view(start + Duration::from_secs(elapsed));
         assert_eq!(figures(&screen, "FOR", 6), [expected, "—", "—"]);
     }
 }
@@ -482,7 +556,7 @@ fn trend_scales_to_the_peak_and_leaves_gaps() {
     );
     tui.observe("lobby", measured(4000.0, 0.0), noon());
     tui.observe("lobby", measured(2000.0, 0.0), noon());
-    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "▃ █▅");
+    assert_eq!(column(&tui.view(noon()), "TREND", 16)[0], "▃ █▅");
 }
 
 #[test]
@@ -492,7 +566,7 @@ fn trend_shows_only_the_most_recent_observations() {
         let kbps = if i % 2 == 0 { 1000.0 } else { 2000.0 };
         tui.observe("lobby", measured(kbps, 0.0), noon());
     }
-    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "█▅".repeat(8));
+    assert_eq!(column(&tui.view(noon()), "TREND", 16)[0], "█▅".repeat(8));
 }
 
 #[test]
@@ -530,7 +604,7 @@ fn a_trend_within_one_bar_level_is_a_steady_line_in_the_style_of_its_row() {
     tui.observe("lost", measured(1000.0, 0.0), noon());
     tui.observe("lost", measured(1000.0, 60.0), noon());
 
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     assert_eq!(
         column(&screen, "TREND", 16),
@@ -554,29 +628,54 @@ fn a_trend_within_one_bar_level_is_a_steady_line_in_the_style_of_its_row() {
     assert_eq!(buffer[(trend, lost)].fg, Color::Red);
 }
 
+const TABS: [&str; 4] = ["1 streams", "2 detail", "3 events", "4 history"];
+
+/// The style of the first cell of `text` in line `y` of the screen.
+fn style_at(buffer: &Buffer, y: usize, text: &str) -> (Color, Color, Modifier) {
+    let line = &lines(buffer)[y];
+    let at = line
+        .find(text)
+        .unwrap_or_else(|| panic!("no {text:?} in {line}"));
+    let cell = &buffer[(line[..at].chars().count() as u16, y as u16)];
+    (cell.fg, cell.bg, cell.modifier)
+}
+
 #[test]
-fn tab_line_names_every_view_and_marks_the_active_one_bold_and_underlined() {
+fn the_views_border_names_every_view_after_its_key_with_the_active_one_bold() {
     let mut tui = Tui::cameras();
-    for (key, active) in [
-        ('1', "streams"),
-        ('2', "detail"),
-        ('3', "events"),
-        ('4', "history"),
-    ] {
+    for (key, active) in ['1', '2', '3', '4'].into_iter().zip(TABS) {
         let _ = tui.press([KeyCode::Char(key)]);
         let buffer = tui.buffer(noon());
-        let tabs = &lines(&buffer)[2];
+        let y = views_border(&lines(&buffer));
+        let border = &lines(&buffer)[y];
         assert!(
-            tabs.starts_with(" streams   detail   events   history "),
-            "{tabs}"
+            border.starts_with("╭─ 1 streams ─ 2 detail ─ 3 events ─ 4 history ─"),
+            "{border}"
         );
-        for title in ["streams", "detail", "events", "history"] {
-            let cell = &buffer[(tabs.find(title).unwrap() as u16, 2)];
-            let marked = Modifier::BOLD | Modifier::UNDERLINED;
-            assert_eq!(cell.modifier.contains(marked), title == active, "{title}");
-            assert_eq!(cell.modifier.contains(Modifier::DIM), title != active);
-            assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+        for title in TABS {
+            let marked = if title == active {
+                Modifier::BOLD
+            } else {
+                Modifier::DIM
+            };
+            let style = (Color::Reset, Color::Reset, marked);
+            assert_eq!(style_at(&buffer, y, title), style, "{title}");
         }
+    }
+}
+
+#[test]
+fn a_border_too_short_for_its_title_leaves_out_the_note_then_cuts_the_title() {
+    let mut tui = Tui::cameras();
+    let tabs = "1 streams ─ 2 detail ─ 3 events ─ 4 history";
+    for (width, border) in [
+        (67, format!("╭─ {tabs} ─ by config order ─╮")),
+        (66, format!("╭─ {tabs} {}╮", "─".repeat(18))),
+        (49, format!("╭─ {tabs} ─╮")),
+        (40, "╭─ 1 streams ─ 2 detail ─ 3 events ─… ─╮".to_owned()),
+    ] {
+        tui.width = width;
+        assert_eq!(tui.border(noon()), border, "at {width}");
     }
 }
 
@@ -584,14 +683,9 @@ fn tab_line_names_every_view_and_marks_the_active_one_bold_and_underlined() {
 fn keys_switch_views() {
     let active = |tui: &Tui| {
         let buffer = tui.buffer(noon());
-        let tabs = &lines(&buffer)[2];
-        ["streams", "detail", "events", "history"]
-            .into_iter()
-            .find(|title| {
-                let cell = &buffer[(tabs.find(title).unwrap() as u16, 2)];
-                cell.modifier.contains(Modifier::UNDERLINED)
-            })
-            .unwrap()
+        let y = views_border(&lines(&buffer));
+        let bold = |title: &&str| style_at(&buffer, y, title).2 == Modifier::BOLD;
+        TABS.into_iter().find(bold).unwrap()[2..].to_owned()
     };
     let mut tui = Tui::cameras();
     assert_eq!(active(&tui), "streams");
@@ -654,10 +748,7 @@ fn help_line_lists_the_keys_of_the_current_view() {
         let buffer = tui.buffer(noon());
         let help_line = &lines(&buffer)[23];
         assert_eq!(help_line.trim_end(), help);
-        let dim = |word: &str| {
-            let x = help_line[..help_line.find(word).unwrap()].chars().count();
-            buffer[(x as u16, 23)].modifier.contains(Modifier::DIM)
-        };
+        let dim = |word: &str| style_at(&buffer, 23, word).2.contains(Modifier::DIM);
         assert!(!dim("q quit") && dim("quit") && !dim("tab/1-4") && dim("view"));
     }
 }
@@ -706,13 +797,13 @@ fn s_cycles_the_sort_order_and_the_tab_line_names_it() {
             ["west", "east", "north", "south", "dock", "attic"],
         ),
     ] {
-        let screen = tui.screen(noon());
-        assert!(
-            screen[2].trim_end().ends_with(&format!("by {sort}")),
-            "{}",
-            screen[2]
+        let border = tui.border(noon());
+        assert!(border.ends_with(&format!(" by {sort} ─╮")), "{border}");
+        assert_eq!(
+            column(&tui.view(noon()), "NAME", 5),
+            names,
+            "sorted by {sort}"
         );
-        assert_eq!(column(&screen, "NAME", 5), names, "sorted by {sort}");
         let _ = tui.type_keys("s");
     }
 }
@@ -721,9 +812,9 @@ fn s_cycles_the_sort_order_and_the_tab_line_names_it() {
 fn sort_belongs_to_the_streams_view() {
     let mut tui = Tui::cameras();
     let _ = tui.type_keys("2s");
-    assert!(!tui.screen(noon())[2].contains(" by "));
+    assert!(!tui.border(noon()).contains(" by "));
     let _ = tui.type_keys("3s1");
-    assert!(tui.screen(noon())[2].ends_with("by config order "));
+    assert!(tui.border(noon()).ends_with(" by config order ─╮"));
 }
 
 #[test]
@@ -745,7 +836,7 @@ fn selection_follows_the_stream_when_the_order_changes() {
         Observation::Unreachable(Unreachable::Timeout),
         noon(),
     );
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert_eq!(column(&screen, "NAME", 6), ["garage", "dock", "lobby"]);
     let selected = tui.selected(noon());
     assert!(
@@ -784,9 +875,9 @@ fn up_and_down_move_through_the_listed_order_and_stop_at_the_ends() {
         assert_eq!(selected(&tui), expected, "after {code:?}");
     }
     let _ = tui.type_keys("2");
-    assert!(tui.screen(noon())[4].contains("dock"));
+    assert!(tui.view(noon())[0].contains("dock"));
     let _ = tui.type_keys("k");
-    assert!(tui.screen(noon())[4].contains("garage"));
+    assert!(tui.view(noon())[0].contains("garage"));
 }
 
 #[test]
@@ -800,18 +891,18 @@ fn enter_opens_detail_for_the_selected_stream_and_esc_returns() {
     let _ = tui.type_keys("j");
     let _ = tui.press([KeyCode::Enter]);
 
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert!(
-        screen[4].starts_with(" dock   rtsp://cam-2/live"),
+        screen[0].starts_with(" dock   rtsp://cam-2/live"),
         "{}",
-        screen[4]
+        screen[0]
     );
     assert!(
-        screen[4].trim_end().ends_with("last 1 observations"),
+        screen[0].trim_end().ends_with("last 1 observations"),
         "{}",
-        screen[4]
+        screen[0]
     );
-    assert_eq!(screen[5].trim_end(), " ● healthy   for 1m");
+    assert_eq!(screen[1].trim_end(), " ● healthy   for 1m");
     for heading in [
         " bitrate  4000 kbps   min 4000 kbps   max 4000 kbps",
         " loss     0.1%   min 0.1%   max 0.1%",
@@ -852,7 +943,7 @@ fn detail_gives_the_reason_when_the_latest_observation_has_no_measurement() {
         (" ✖ down   for 0s   timed out", 'j'),
         (" ◌ unmeasured   for 0s   no packets", 'j'),
     ] {
-        assert_eq!(tui.screen(noon())[5].trim_end(), status);
+        assert_eq!(tui.view(noon())[1].trim_end(), status);
         let _ = tui.press([KeyCode::Char(key)]);
     }
 }
@@ -896,16 +987,22 @@ fn detail_scales_loss_and_jitter_to_their_limits_and_clips_nothing_above() {
         tui.observe("lobby", rough(loss, jitter), noon());
     }
     let _ = tui.type_keys("2");
-    let screen = tui.screen(noon());
-    let rows = |metric: &str| -> Vec<String> {
+    let screen = tui.view(noon());
+    // How high each bar reaches, in eighths of a cell, and the chart's height
+    // in eighths.
+    let reach = |metric: &str| -> (Vec<usize>, usize) {
         let rows = plot(&screen, metric);
-        rows.iter().map(|row| row.iter().collect()).collect()
+        let eighths = |c: char| " ▁▂▃▄▅▆▇█".chars().position(|bar| bar == c).unwrap();
+        let reach = (0..4).map(|x| rows.iter().map(|row| eighths(row[x])).sum());
+        (reach.collect(), rows.len() * 8)
     };
     // Loss reaches half of loss_down_pct, and a measured zero still draws.
-    assert_eq!(rows("loss"), ["    ", "▁▂▄█"]);
+    let (loss, full) = reach("loss");
+    assert_eq!(loss, [1, full / 8, full / 4, full / 2]);
     assert!(line(&screen, " loss ").contains("5.0%   min 0.0%   max 5.0%"));
     // Jitter goes past jitter_degraded_ms, so the top is its own peak.
-    assert_eq!(rows("jitter"), ["   █", "▁▂▄█"]);
+    let (jitter, full) = reach("jitter");
+    assert_eq!(jitter[1..], [full / 8, full / 4, full]);
     assert!(line(&screen, " jitter ").contains("100.0 ms   min 3.0 ms   max 100.0 ms"));
 }
 
@@ -921,7 +1018,7 @@ fn detail_charts_put_the_newest_observation_right_and_leave_gaps() {
     tui.observe("lobby", measured(4000.0, 0.0), noon());
     tui.observe("lobby", measured(2000.0, 0.0), noon());
     let _ = tui.type_keys("2");
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     let plot = |metric: &str| plot(&screen, metric);
     let heights = |rows: &[Vec<char>]| -> Vec<usize> {
         (0..4)
@@ -957,17 +1054,17 @@ fn detail_says_rtp_streams_have_no_frame_rate() {
     tui.observe("lobby", sample(900.0, 0.0, None), noon());
     tui.observe("simulated", sample(900.0, 0.0, Some(25.0)), noon());
     let _ = tui.type_keys("2");
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert!(
-        screen[4].starts_with(" studio-feed   rtp://239.1.1.1:5004"),
+        screen[0].starts_with(" studio-feed   rtp://239.1.1.1:5004"),
         "{}",
-        screen[4]
+        screen[0]
     );
     assert!(line(&screen, " fps").trim_end() == " fps", "{screen:#?}");
     line(&screen, " no frame rate for rtp://");
 
     let _ = tui.type_keys("j");
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert!(!screen.concat().contains("no frame rate"));
     assert_eq!(
         line(&screen, " fps ").trim_end(),
@@ -975,7 +1072,7 @@ fn detail_says_rtp_streams_have_no_frame_rate() {
     );
 
     let _ = tui.type_keys("j");
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert!(!screen.concat().contains("no frame rate"));
     assert_eq!(
         line(&screen, " fps ").trim_end(),
@@ -1005,7 +1102,7 @@ fn events_list_changes_newest_first_in_local_time() {
     );
     let _ = tui.type_keys("3");
 
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     assert_eq!(
         rows(&screen, "TIME"),
@@ -1015,7 +1112,7 @@ fn events_list_changes_newest_first_in_local_time() {
             "2026-11-26 13:05:06 lobby unknown -> healthy bitrate=4000kbps loss=0.10% jitter=2.5ms fps=30.0",
         ]
     );
-    assert_eq!(screen[4].split_whitespace().next(), Some("TIME"));
+    assert_eq!(screen[0].split_whitespace().next(), Some("TIME"));
     for (change, style) in [
         ("unknown -> down", (Color::Red, Modifier::empty())),
         ("healthy -> degraded", (Color::Yellow, Modifier::empty())),
@@ -1041,11 +1138,11 @@ fn events_decide_today_in_the_shown_zone() {
     let mut tui = Tui::cameras();
     tui.observe("lobby", measured(4000.0, 0.1), evening);
     let _ = tui.type_keys("3");
-    assert!(rows(&tui.screen(noon()), "TIME")[0].starts_with("05:00:00 lobby"));
+    assert!(rows(&tui.view(noon()), "TIME")[0].starts_with("05:00:00 lobby"));
 
     tui.zone = TimeZone::unknown();
-    let screen = tui.screen(noon());
-    assert!(screen[4].starts_with("   TIME (UTC)"), "{}", screen[4]);
+    let screen = tui.view(noon());
+    assert!(screen[0].starts_with("   TIME (UTC)"), "{}", screen[0]);
     assert!(rows(&screen, "TIME")[0].starts_with("2026-11-27 20:00:00 lobby"));
 }
 
@@ -1053,7 +1150,7 @@ fn events_decide_today_in_the_shown_zone() {
 fn events_without_changes_say_so() {
     let mut tui = Tui::cameras();
     let _ = tui.type_keys("3");
-    assert_eq!(tui.screen(noon())[4].trim_end(), " no health changes yet");
+    assert_eq!(tui.view(noon())[0].trim_end(), " no health changes yet");
 }
 
 /// Thirty changes on lobby, one a second, the newest at 13:04:35.
@@ -1072,13 +1169,14 @@ fn thirty_changes() -> Tui {
 }
 
 fn top_event(tui: &Tui) -> String {
-    rows(&tui.screen(noon()), "TIME")[0][..8].to_owned()
+    rows(&tui.view(noon()), "TIME")[0][..8].to_owned()
 }
 
 #[test]
 fn up_and_down_scroll_the_events_and_stop_at_the_ends() {
     let mut tui = thirty_changes();
-    assert_eq!(rows(&tui.screen(noon()), "TIME").len(), 17);
+    let visible = tui.view(noon()).len() - 1;
+    assert_eq!(rows(&tui.view(noon()), "TIME").len(), visible);
     for (keys, top) in [
         ("", "13:04:35"),
         ("jjj", "13:04:32"),
@@ -1090,7 +1188,7 @@ fn up_and_down_scroll_the_events_and_stop_at_the_ends() {
     }
     let _ = tui.type_keys(&"j".repeat(100));
     assert_eq!(
-        rows(&tui.screen(noon()), "TIME"),
+        rows(&tui.view(noon()), "TIME"),
         ["13:04:06 lobby unknown -> healthy bitrate=4000kbps loss=0.10% jitter=2.5ms fps=30.0"]
     );
 }
@@ -1108,12 +1206,8 @@ fn a_new_change_keeps_a_scrolled_events_view_in_place() {
     tui.observe("lobby", measured(4000.0, 3.5), at(2));
     tui.observe("lobby", measured(4000.0, 0.1), at(3));
     assert_eq!(top_event(&tui), "13:04:34");
-    let screen = tui.screen(noon());
-    assert!(
-        screen[2].trim_end().ends_with("4 newer changes above"),
-        "{}",
-        screen[2]
-    );
+    let border = tui.border(noon());
+    assert!(border.ends_with(" 4 newer changes above ─╮"), "{border}");
     for top in ["13:04:35", "13:04:56", "13:04:57", "13:04:59", "13:04:59"] {
         let _ = tui.type_keys("k");
         assert_eq!(top_event(&tui), top);
@@ -1124,15 +1218,11 @@ fn a_new_change_keeps_a_scrolled_events_view_in_place() {
 fn selecting_the_events_view_starts_at_the_newest_change() {
     let mut tui = thirty_changes();
     let _ = tui.type_keys("j");
-    let screen = tui.screen(noon());
-    assert!(
-        screen[2].trim_end().ends_with("1 newer change above"),
-        "{}",
-        screen[2]
-    );
+    let border = tui.border(noon());
+    assert!(border.ends_with(" 1 newer change above ─╮"), "{border}");
     let _ = tui.type_keys("jj3");
     assert_eq!(top_event(&tui), "13:04:35");
-    assert!(!tui.screen(noon())[2].contains("above"));
+    assert!(!tui.border(noon()).contains("above"));
 
     let _ = tui.type_keys("jj2");
     let _ = tui.press([KeyCode::Tab]);
@@ -1143,7 +1233,7 @@ fn selecting_the_events_view_starts_at_the_newest_change() {
 fn detail_names_a_url_named_stream_once() {
     let mut tui = Tui::with([StreamSpec::from_url("rtp://239.1.1.1:5004")]);
     let _ = tui.type_keys("2");
-    let title = tui.screen(noon())[4].clone();
+    let title = tui.view(noon())[0].clone();
     assert_eq!(title.matches("rtp://239.1.1.1:5004").count(), 1, "{title}");
 }
 
@@ -1157,18 +1247,18 @@ fn detail_draws_a_healthy_stream_dim_and_a_problem_in_its_colour() {
         ("jjjj", "studio-feed", (Color::Red, Modifier::empty())),
     ] {
         let _ = tui.type_keys(keys);
-        let buffer = tui.buffer(noon());
+        let buffer = tui.view_buffer(noon());
         let screen = lines(&buffer);
         assert!(
-            screen[4].starts_with(&format!(" {name}   ")),
+            screen[0].starts_with(&format!(" {name}   ")),
             "{}",
-            screen[4]
+            screen[0]
         );
         assert_eq!(
-            (buffer[(1, 4)].fg, buffer[(1, 4)].modifier),
+            (buffer[(1, 0)].fg, buffer[(1, 0)].modifier),
             (Color::Reset, Modifier::BOLD)
         );
-        let status = styles(&buffer, 5, 0);
+        let status = styles(&buffer, 1, 0);
         assert!(
             status.iter().all(|&cell| cell == style),
             "{name}: {status:?}"
@@ -1190,10 +1280,11 @@ fn detail_draws_a_healthy_stream_dim_and_a_problem_in_its_colour() {
 fn detail_cuts_a_long_title_before_the_observation_count() {
     let long = "warehouse-east-loading-dock-camera-07-north-gate";
     let mut tui = Tui::new(&[(long, "rtsp://cam-7/live")]);
-    tui.width = 80;
+    // The view is 80 cells wide inside the panel's borders and space.
+    tui.width = 83;
     tui.observe(long, measured(900.0, 0.0), noon());
     let _ = tui.type_keys("2");
-    let title = tui.screen(noon())[4].trim_end().to_owned();
+    let title = tui.view(noon())[0].trim_end().to_owned();
     assert_eq!(title, format!(" {long}   rtsp:…  last 1 observations"));
 }
 
@@ -1223,6 +1314,7 @@ fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
     let screen = tui.screen(noon());
     assert!(screen[0].contains("4 streams"), "{}", screen[0]);
     assert!(bottom(&tui).starts_with(" q quit"));
+    let screen = tui.view(noon());
     assert_eq!(
         column(&screen, "NAME", 11),
         ["lobby", "dock", "garage", "studio quad"]
@@ -1241,7 +1333,7 @@ fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
         tui.tick(noon())
             .contains(&"rtp://239.1.1.9:5004".to_owned())
     );
-    assert!(line(&tui.screen(noon()), "studio quad").contains("● healthy"));
+    assert!(line(&tui.view(noon()), "studio quad").contains("● healthy"));
 }
 
 #[test]
@@ -1273,7 +1365,7 @@ fn the_add_line_takes_every_key_but_ctrl_c() {
         KeyCode::Down,
     ]);
     assert_eq!(bottom(&tui), format!(" add stream: q123sjkad{ADD_HINT}"));
-    assert!(tui.screen(noon())[2].contains("by config order"));
+    assert!(tui.border(noon()).contains("by config order"));
 
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert!(tui.key(ctrl_c).is_break());
@@ -1299,7 +1391,7 @@ fn the_add_line_hides_the_password_while_it_is_typed() {
     );
 
     let _ = tui.press([KeyCode::Enter]);
-    assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
+    assert!(line(&tui.view(noon()), "yard").contains("rtsp://cam-9/live"));
     for view in ['1', '2', '3', '4'] {
         let _ = tui.type_keys(&view.to_string());
         let screen = tui.screen(noon()).concat();
@@ -1330,7 +1422,7 @@ fn the_add_line_hides_the_password_of_a_malformed_url() {
         format!(" add stream: rtsp://admin:•••••@cam-9/live yard{ADD_HINT}")
     );
     let _ = tui.press([KeyCode::Enter]);
-    assert!(line(&tui.screen(noon()), "yard").contains("rtsp://cam-9/live"));
+    assert!(line(&tui.view(noon()), "yard").contains("rtsp://cam-9/live"));
     for view in ['1', '2', '3', '4'] {
         let _ = tui.type_keys(&view.to_string());
         let screen = tui.screen(noon()).concat();
@@ -1422,7 +1514,7 @@ fn a_stream_that_accepts_any_certificate_says_so() {
         let _ = tui.press([KeyCode::Enter]);
     }
     assert_eq!(
-        column(&tui.screen(noon()), "INFO", 40),
+        column(&tui.view(noon()), "INFO", 40),
         [
             "rtsp://cam-1/live",
             "rtsp://cam-2/live",
@@ -1437,23 +1529,22 @@ fn a_stream_that_accepts_any_certificate_says_so() {
         Observation::Unreachable(Unreachable::ConnectFailed),
         noon(),
     );
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert_eq!(
         column(&screen, "INFO", 40)[3],
         "TLS unverified  connection failed"
     );
 
     let _ = tui.type_keys("k2");
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     assert_eq!(
-        screen[5].trim_end(),
+        screen[1].trim_end(),
         " ✖ down   for 0s   connection failed   TLS unverified"
     );
-    let x = screen[5].find("TLS").unwrap() as u16;
-    assert_eq!(buffer[(x, 5)].fg, Color::Yellow);
+    assert_eq!(style_at(&buffer, 1, "TLS").0, Color::Yellow);
     let _ = tui.type_keys("j");
-    assert!(!tui.screen(noon())[5].contains("TLS"));
+    assert!(!tui.view(noon())[1].contains("TLS"));
 }
 
 #[test]
@@ -1472,7 +1563,7 @@ fn d_asks_before_removing_the_selected_stream() {
     let _ = tui.type_keys("y");
     let screen = tui.screen(noon());
     assert!(screen[0].contains("2 streams"), "{}", screen[0]);
-    assert_eq!(column(&screen, "NAME", 6), ["lobby", "garage"]);
+    assert_eq!(column(&tui.view(noon()), "NAME", 6), ["lobby", "garage"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
@@ -1481,7 +1572,7 @@ fn d_asks_before_removing_the_selected_stream() {
     assert_eq!(tui.tick(noon()), ["rtsp://cam-1/live", "rtsp://cam-3/live"]);
 
     let _ = tui.type_keys("3");
-    let events = rows(&tui.screen(noon()), "TIME");
+    let events = rows(&tui.view(noon()), "TIME");
     assert!(
         events
             .iter()
@@ -1515,13 +1606,13 @@ fn p_pauses_the_selected_stream_until_p_resumes_it() {
     let _ = tui.type_keys("jp");
 
     let later = noon() + Duration::from_secs(75);
-    let buffer = tui.buffer(later);
-    let screen = lines(&buffer);
+    let top = &tui.screen(later)[0];
     assert!(
-        screen[0].contains("2 healthy") && screen[0].contains("1 paused"),
-        "{}",
-        screen[0]
+        top.contains("2 healthy") && top.contains("1 paused"),
+        "{top}"
     );
+    let buffer = tui.view_buffer(later);
+    let screen = lines(&buffer);
     assert!(line(&screen, "dock").contains("⏸ paused"));
     assert_eq!(figures(&screen, "FOR", 6), ["2m", "1m", "2m"]);
     for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
@@ -1544,17 +1635,17 @@ fn p_pauses_the_selected_stream_until_p_resumes_it() {
         noon(),
     );
     let _ = tui.type_keys("2");
-    let screen = tui.screen(later);
-    assert_eq!(screen[5].trim_end(), " ⏸ paused   for 1m");
-    assert!(screen[4].trim_end().ends_with("last 1 observations"));
+    let screen = tui.view(later);
+    assert_eq!(screen[1].trim_end(), " ⏸ paused   for 1m");
+    assert!(screen[0].trim_end().ends_with("last 1 observations"));
 
     let _ = tui.type_keys("1p");
-    assert!(line(&tui.screen(noon()), "dock").contains("? unknown"));
+    assert!(line(&tui.view(noon()), "dock").contains("? unknown"));
     assert_eq!(tui.tick(noon()).len(), 3);
-    assert!(line(&tui.screen(noon()), "dock").contains("● healthy"));
+    assert!(line(&tui.view(noon()), "dock").contains("● healthy"));
 
     let _ = tui.type_keys("3");
-    let events = rows(&tui.screen(noon()), "TIME");
+    let events = rows(&tui.view(noon()), "TIME");
     assert!(
         events[0].starts_with("13:05:06 dock unknown -> healthy "),
         "{events:#?}"
@@ -1574,14 +1665,14 @@ fn a_resumed_stream_shows_no_values_until_it_is_observed_again() {
     tui.observe("dock", sample(1200.0, 0.4, Some(25.0)), noon());
     let _ = tui.type_keys("jpp");
 
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert!(line(&screen, "dock").contains("? unknown"));
     for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
         assert_eq!(figures(&screen, title, width)[1], "—", "{title}");
     }
 
     tui.observe("dock", sample(900.0, 0.0, Some(30.0)), noon());
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert_eq!(figures(&screen, "BITRATE", 10)[1], "900 kbps");
 }
 
@@ -1591,15 +1682,15 @@ fn detail_headings_of_a_resumed_stream_show_no_latest_value_until_it_is_observed
     tui.observe("dock", sample(1200.0, 0.4, Some(25.0)), noon());
     let _ = tui.type_keys("jpp2");
 
-    let screen = tui.screen(noon());
-    assert_eq!(screen[5].trim_end(), " ? unknown   for 0s");
+    let screen = tui.view(noon());
+    assert_eq!(screen[1].trim_end(), " ? unknown   for 0s");
     assert_eq!(
         line(&screen, " bitrate ").trim_end(),
         " bitrate  —   min 1200 kbps   max 1200 kbps"
     );
 
     tui.observe("dock", sample(900.0, 0.0, Some(30.0)), noon());
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert_eq!(
         line(&screen, " bitrate ").trim_end(),
         " bitrate  900 kbps   min 900 kbps   max 1200 kbps"
@@ -1622,7 +1713,7 @@ fn health_sort_lists_paused_streams_after_healthy_ones() {
     );
     let _ = tui.type_keys("ps");
     assert_eq!(
-        column(&tui.screen(noon()), "NAME", 8),
+        column(&tui.view(noon()), "NAME", 8),
         ["basement", "yard", "attic"]
     );
 }
@@ -1649,7 +1740,7 @@ fn the_selection_stays_on_its_stream_while_the_api_changes_streams() {
         tui.api("DELETE", "/v1/streams/rtsp%3A%2F%2Fcam-1%2Flive", ""),
         204
     );
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     assert_eq!(column(&screen, "NAME", 6), ["dock", "garage", "yard"]);
     let selected = tui.selected(noon());
     assert!(
@@ -1681,15 +1772,11 @@ fn an_api_pause_keeps_a_scrolled_events_view_in_place() {
     let pause = "/v1/streams/rtsp%3A%2F%2Fcam-2%2Flive/pause";
     assert_eq!(tui.api("POST", pause, ""), 200);
     assert_eq!(top_event(&tui), "13:04:33");
-    let screen = tui.screen(noon());
-    assert!(
-        screen[2].trim_end().ends_with("3 newer changes above"),
-        "{}",
-        screen[2]
-    );
+    let border = tui.border(noon());
+    assert!(border.ends_with(" 3 newer changes above ─╮"), "{border}");
     let _ = tui.type_keys("3");
     assert_eq!(
-        rows(&tui.screen(noon()), "TIME")[0],
+        rows(&tui.view(noon()), "TIME")[0],
         "13:05:06 dock unknown -> paused operator"
     );
 }
@@ -1729,15 +1816,12 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
     let _ = tui.type_keys("4");
     tui.history_read(noon());
 
-    let buffer = tui.buffer(noon());
+    let border = tui.border(noon());
+    assert!(border.ends_with(" as of 13:05:06 ─╮"), "{border}");
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
-    assert!(
-        screen[2].trim_end().ends_with("as of 13:05:06"),
-        "{}",
-        screen[2]
-    );
     assert_eq!(
-        screen[4].split_whitespace().collect::<Vec<_>>().join(" "),
+        screen[0].split_whitespace().collect::<Vec<_>>().join(" "),
         "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT"
     );
     assert_eq!(
@@ -1773,7 +1857,7 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
     );
 
     let _ = tui.type_keys("1sk4");
-    assert_eq!(names(&tui.screen(noon())), ["dock", "garage", "lobby"]);
+    assert_eq!(names(&tui.view(noon())), ["dock", "garage", "lobby"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
@@ -1798,7 +1882,7 @@ fn history_view_shows_dashes_for_a_stream_it_has_not_read_yet() {
     let _ = tui.type_keys("rtp://239.1.1.9:5004 yard");
     let _ = tui.press([KeyCode::Enter]);
     let _ = tui.type_keys("4");
-    assert_eq!(rows(&tui.screen(noon()), "NAME")[3], "yard — — — — — — —");
+    assert_eq!(rows(&tui.view(noon()), "NAME")[3], "yard — — — — — — —");
     assert_eq!(
         rows(&tui.history_read(after(1)), "NAME")[3],
         "yard 0s 0 0s 0 0s 0 —"
@@ -1849,26 +1933,26 @@ fn history_view_says_how_to_turn_history_on_or_why_it_has_nothing() {
     let _ = tui.type_keys("4");
     tui.history_tick(noon());
     assert_eq!(
-        tui.screen(noon())[4].trim_end(),
+        tui.view(noon())[0].trim_end(),
         " history is off: start maek without --no-history or history = false to record it"
     );
 
     let mut tui = Tui::cameras();
     tui.record_history(noon());
     let _ = tui.type_keys("4");
-    assert_eq!(tui.screen(noon())[4].trim_end(), " reading the history…");
+    assert_eq!(tui.view(noon())[0].trim_end(), " reading the history…");
 
     let mut tui = Tui::cameras();
     tui.history = HistoryWriter::start(Target::File(None), noon());
     let _ = tui.type_keys("4");
     tui.history_tick(noon());
     tui.history_tick(noon());
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     assert_eq!(
-        lines(&buffer)[4].trim_end(),
+        lines(&buffer)[0].trim_end(),
         " history is off: neither XDG_STATE_HOME nor HOME is set"
     );
-    assert_eq!(buffer[(1, 4)].fg, Color::Red);
+    assert_eq!(buffer[(1, 0)].fg, Color::Red);
 }
 
 fn failing(origin: &str, reasons: &[&str]) -> Delivery {
@@ -1981,8 +2065,8 @@ fn the_streams_table_puts_numbers_right_and_space_between_its_column_groups() {
     let mut tui = site();
     tui.width = 108;
     let _ = tui.type_keys("sk");
-    let screen = tui.screen(noon());
-    let rows: Vec<&str> = screen[4..7].iter().map(|line| line.trim_end()).collect();
+    let screen = tui.view(noon());
+    let rows: Vec<&str> = screen[0..3].iter().map(|line| line.trim_end()).collect();
     assert_eq!(
         rows,
         [
@@ -2003,7 +2087,7 @@ fn healthy_rows_recede_and_problem_rows_take_the_colour_of_their_health() {
         noon(),
     );
     let _ = tui.type_keys("jjjjpjj");
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     assert!(line(&screen, "attic").contains("? unknown"));
     for (name, style) in [
@@ -2028,7 +2112,7 @@ fn the_selected_row_has_a_bar_and_a_bold_name_in_the_colour_of_its_health() {
         ("jjjj", "studio-feed", Color::Red, Modifier::empty()),
     ] {
         let _ = tui.type_keys(keys);
-        let buffer = tui.buffer(noon());
+        let buffer = tui.view_buffer(noon());
         let screen = lines(&buffer);
         assert_eq!(tui.selected(noon()).len(), 1);
         let y = row_of(&screen, name);
@@ -2046,9 +2130,8 @@ fn the_selected_row_has_a_bar_and_a_bold_name_in_the_colour_of_its_health() {
             others.iter().all(|&cell| cell == (color, rest)),
             "{others:?}"
         );
-        let reversed = (0..24)
-            .any(|y| (0..tui.width).any(|x| buffer[(x, y)].modifier.contains(Modifier::REVERSED)));
-        assert!(!reversed);
+        let reversed = |cell: &ratatui::buffer::Cell| cell.modifier.contains(Modifier::REVERSED);
+        assert!(!buffer.content().iter().any(reversed));
     }
 }
 
@@ -2092,7 +2175,7 @@ fn the_loss_bar_fills_at_the_down_threshold_and_shows_only_once_a_cell_fills() {
             Observation::Unreachable(Unreachable::Timeout),
             noon(),
         );
-        let buffer = tui.buffer(noon());
+        let buffer = tui.view_buffer(noon());
         let screen = lines(&buffer);
         for (name, bar) in [
             ("zero", "        "),
@@ -2119,14 +2202,9 @@ fn the_loss_bar_fills_at_the_down_threshold_and_shows_only_once_a_cell_fills() {
 
 /// The strip's title and charts, if the screen shows the strip.
 fn strip(screen: &[String]) -> Option<(String, String)> {
-    let (_, rows) = table(screen, "NAME");
-    let header = screen.iter().position(|line| line.starts_with("   NAME"))?;
-    let after = header + 1 + rows.len();
-    let rule = screen.get(after + 1)?;
-    rule.starts_with(" ─").then(|| {
-        let line = |at: usize| screen[at].trim_end().to_owned();
-        (line(after + 2), line(after + 3))
-    })
+    let rule = screen.iter().position(|line| line.starts_with(" ─"))?;
+    let line = |at: usize| screen[at].trim_end().to_owned();
+    Some((line(rule + 1), line(rule + 2)))
 }
 
 #[test]
@@ -2155,12 +2233,13 @@ fn a_strip_under_the_table_shows_the_selected_stream_while_the_table_keeps_its_r
     );
     assert!(title.ends_with(" down for 12s"), "{title}");
 
-    // Six rows need a header, the rows and the strip: 11 lines of body.
-    for (height, shown) in [(17, true), (16, false)] {
+    // Six rows need the header line, the Views panel's borders, its column
+    // titles and the rows, the strip, and the help line: 15 lines.
+    for (height, shown) in [(15, true), (14, false)] {
         tui.height = height;
         let screen = tui.screen(noon());
         assert_eq!(strip(&screen).is_some(), shown, "{screen:#?}");
-        assert_eq!(table(&screen, "NAME").1.len(), 6);
+        assert_eq!(table(&tui.view(noon()), "NAME").1.len(), 6);
     }
     tui.height = 24;
     let _ = tui.type_keys("2");
@@ -2212,11 +2291,15 @@ fn the_strip_gives_way_when_a_long_table_would_keep_fewer_than_ten_rows() {
     let mut tui = Tui::with(
         (0..30).map(|i| StreamSpec::new(format!("cam-{i:02}"), format!("rtsp://cam-{i}/live"))),
     );
-    for (height, shown, rows) in [(21, true, 10), (20, false, 13)] {
+    for (height, shown, rows) in [(19, true, 10), (18, false, 13)] {
         tui.height = height;
         let screen = tui.screen(noon());
         assert_eq!(strip(&screen).is_some(), shown, "at {height}");
-        assert_eq!(table(&screen, "NAME").1.len(), rows, "at {height}");
+        assert_eq!(
+            table(&tui.view(noon()), "NAME").1.len(),
+            rows,
+            "at {height}"
+        );
     }
 }
 
@@ -2228,14 +2311,14 @@ fn a_stream_without_a_value_shows_a_dash_and_no_loss_bar() {
         Observation::Unmeasured(Unmeasured::NoPackets),
         noon(),
     );
-    let screen = tui.screen(noon());
+    let screen = tui.view(noon());
     for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
         assert_eq!(figures(&screen, title, width)[0], "—", "{title}");
     }
     assert_eq!(loss_bar(&screen, "lobby"), "        ");
     assert!(line(&screen, "lobby").contains("◌ unmeasured"));
     assert_eq!(column(&screen, "INFO", 20)[0], "no packets");
-    let (title, charts) = strip(&screen).unwrap();
+    let (title, charts) = strip(&tui.screen(noon())).unwrap();
     assert!(title.contains("rtsp://demo.invalid/lobby  no packets "));
     let words: Vec<&str> = charts.split_whitespace().collect();
     assert_eq!(
@@ -2252,11 +2335,11 @@ fn narrow_terminals_drop_whole_columns_in_order() {
         (108, "NAME STATE FOR BITRATE LOSS JITTER FPS TREND"),
         (96, "NAME STATE FOR BITRATE LOSS JITTER FPS"),
         (84, "NAME STATE FOR BITRATE LOSS JITTER FPS"),
-        (72, "NAME STATE FOR BITRATE LOSS JITTER"),
-        (64, "NAME STATE FOR BITRATE LOSS"),
+        (74, "NAME STATE FOR BITRATE LOSS JITTER"),
+        (72, "NAME STATE FOR BITRATE LOSS"),
     ] {
         tui.width = width;
-        let screen = tui.screen(noon());
+        let screen = tui.view(noon());
         let (header, rows) = table(&screen, "NAME");
         let shown: Vec<&str> = header.split_whitespace().collect();
         assert_eq!(shown.join(" "), titles, "at {width}");
@@ -2274,8 +2357,8 @@ fn a_long_name_ends_in_an_ellipsis_and_the_strip_shows_it_whole() {
     let long = "warehouse-east-loading-dock-camera-07";
     let mut tui = Tui::new(&[(long, "rtsp://cam-7/live"), ("gate", "rtsp://cam-8/live")]);
     tui.width = 108;
-    let screen = tui.screen(noon());
-    let (header, rows) = table(&screen, "NAME");
+    let view = tui.view(noon());
+    let (header, rows) = table(&view, "NAME");
     assert_eq!(header.find("STATE"), Some(3 + 24 + 2));
     assert!(
         rows[0].starts_with("▌  warehouse-east-loading-…  ? unknown"),
@@ -2287,7 +2370,7 @@ fn a_long_name_ends_in_an_ellipsis_and_the_strip_shows_it_whole() {
         "{}",
         rows[1]
     );
-    let (title, _) = strip(&screen).unwrap();
+    let (title, _) = strip(&tui.screen(noon())).unwrap();
     assert!(
         title.starts_with(&format!(" {long}  rtsp://cam-7/live ")),
         "{title}"
@@ -2301,14 +2384,16 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
     );
     assert!(tui.screen(noon())[0].contains(" 100 streams   100 unknown "));
     let _ = tui.type_keys(&"j".repeat(60));
-    let screen = tui.screen(noon());
-    let names: Vec<String> = rows(&screen, "NAME")
+    let view = tui.view(noon());
+    let names: Vec<String> = rows(&view, "NAME")
         .iter()
         .map(|row| row.split(' ').next().unwrap().to_owned())
         .collect();
-    let expected: Vec<String> = (48..=60).map(|i| format!("cam-{i:03}")).collect();
+    let shown = view.len() - 1;
+    let expected: Vec<String> = (61 - shown..=60).map(|i| format!("cam-{i:03}")).collect();
     assert_eq!(names, expected);
     assert!(tui.selected(noon())[0].starts_with("▌  cam-060 "));
+    let screen = tui.screen(noon());
     assert!(
         strip(&screen)
             .unwrap()
@@ -2336,7 +2421,7 @@ fn a_narrow_history_view_drops_the_widest_window_first() {
         (72, "NAME 24H DOWN 24H INCIDENTS LAST INCIDENT"),
     ] {
         tui.width = width;
-        let screen = tui.screen(noon());
+        let screen = tui.view(noon());
         let (header, rows) = table(&screen, "NAME");
         assert_eq!(
             header.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -2376,7 +2461,7 @@ fn with_no_color_every_view_uses_only_bold_and_dim() {
         );
     }
     let _ = tui.type_keys("1");
-    let buffer = tui.buffer(noon());
+    let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     for (name, modifier) in [
         ("lobby", Modifier::empty()),

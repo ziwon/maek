@@ -1,18 +1,29 @@
-//! Where each part of a frame goes. Which parts a frame gets is decided here,
-//! once per frame, from the room the terminal gives, and each view draws
-//! into the area it is given.
+//! The frame around the views. Which panels a frame gets is decided here,
+//! once per frame, from the terminal's height and the number of streams
+//! alone, so that nothing a view lists, and no notice, makes a panel come
+//! or go. Each view draws into the area it is given.
 
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType};
 
-/// Lines the strip takes: a blank, a rule, the stream's title and its charts.
+use super::chrome::fit_spans;
+use super::theme::Theme;
+
+/// The Views panel keeps a row for every stream, or this many, before any
+/// other panel gets room.
+const KEEP: usize = 10;
+/// The Views panel's two borders and its line of column titles.
+const VIEWS: u16 = 3;
+const HEADER: u16 = 1;
 const STRIP: u16 = 4;
-/// The strip shows only while the table keeps all its rows, or this many.
-const STRIP_KEEPS: usize = 10;
+const HELP: u16 = 1;
 
 pub struct Areas {
     pub header: Rect,
-    pub rule: Rect,
-    pub tabs: Rect,
+    /// The Views panel, border included.
     pub views: Rect,
     /// The strip about the selected stream, when it has room.
     pub strip: Option<Rect>,
@@ -20,43 +31,87 @@ pub struct Areas {
     pub help: Rect,
 }
 
-/// The frame for `streams` streams, with `notices` lines of trouble. The
-/// strip goes under the table when `strip` asks for it and the table keeps
-/// its rows beside it.
+/// The frame for `streams` streams. Room beyond the Views panel's rows goes
+/// to the strip, which the Streams view shows when `strip` asks for it; any
+/// other view's panel takes its room. `notices` lines of trouble sit above
+/// the help line and take their room from the Views panel.
 pub fn areas(area: Rect, streams: usize, notices: u16, strip: bool) -> Areas {
-    let [header, rule, tabs, _, body, _, notices, help] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(notices),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let keeps = streams.min(STRIP_KEEPS) as u16;
-    let (views, strip) = if strip && body.height >= STRIP + 1 + keeps {
-        let table = (streams as u16).saturating_add(1).min(body.height - STRIP);
-        let [views, below] =
-            Layout::vertical([Constraint::Length(table), Constraint::Min(0)]).areas(body);
-        (
-            views,
-            Some(Rect {
-                height: STRIP,
-                ..below
-            }),
-        )
-    } else {
-        (body, None)
-    };
+    let rows = streams.min(KEEP) as u16;
+    let views_keep = HEADER + VIEWS + rows + HELP;
+    let strip = strip && area.height >= views_keep + STRIP;
+
+    let mut rest = area;
+    let help = take_bottom(&mut rest, HELP);
+    let notices = take_bottom(&mut rest, notices);
+    let strip = strip.then(|| take_bottom(&mut rest, STRIP));
+    let header = take_top(&mut rest, HEADER);
     Areas {
         header,
-        rule,
-        tabs,
-        views,
+        views: rest,
         strip,
         notices,
         help,
     }
+}
+
+fn take_top(rest: &mut Rect, height: u16) -> Rect {
+    let height = height.min(rest.height);
+    let taken = Rect { height, ..*rest };
+    rest.y += height;
+    rest.height -= height;
+    taken
+}
+
+fn take_bottom(rest: &mut Rect, height: u16) -> Rect {
+    let height = height.min(rest.height);
+    rest.height -= height;
+    Rect {
+        y: rest.bottom(),
+        height,
+        ..*rest
+    }
+}
+
+/// Draws a rounded border, dim, with `title` at the left of its top edge and
+/// `note` at the right, each between spaces, and returns the area inside.
+/// The note is context: it is left out when the title would not fit whole
+/// beside it, and the title is cut with `…` when it alone is too long.
+pub fn panel(
+    frame: &mut Frame,
+    area: Rect,
+    title: Vec<Span<'static>>,
+    note: Vec<Span<'static>>,
+    theme: Theme,
+) -> Rect {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme.dim());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    // The top edge keeps `╭─` and `─╮`, and a `─` between title and note.
+    let room = usize::from(area.width.saturating_sub(4));
+    let width = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let (title_width, note_width) = (width(&title), width(&note));
+    let note = (note_width > 0 && title_width + note_width + 5 <= room).then_some(note);
+    if title_width > 0 && room >= 3 {
+        let title = fit_spans(title, room - 2);
+        edge(frame, area.x + 2, area.y, title, theme);
+    }
+    if let Some(note) = note {
+        let x = area.right() - 2 - (note_width as u16 + 2);
+        edge(frame, x, area.y, Line::from(note), theme);
+    }
+    inner
+}
+
+/// Writes `text` between spaces over the border from `x`, in its own styles
+/// rather than over the border's.
+fn edge(frame: &mut Frame, x: u16, y: u16, text: Line<'static>, theme: Theme) {
+    let mut line = text;
+    line.spans.insert(0, Span::styled(" ", theme.dim()));
+    line.push_span(Span::styled(" ", theme.dim()));
+    let at = Rect::new(x, y, line.width() as u16, 1);
+    frame.buffer_mut().set_style(at, Style::reset());
+    frame.render_widget(line, at);
 }

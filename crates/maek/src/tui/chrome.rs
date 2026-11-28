@@ -98,19 +98,22 @@ pub fn rule(theme: Theme, width: u16) -> Line<'static> {
     Line::styled(format!(" {line}"), theme.dim())
 }
 
-/// The views, with the active one bold and underlined.
-pub fn tabs(active: View, theme: Theme) -> Line<'static> {
+/// The views, each after the key that shows it, with the active one bold
+/// and the rest dim, as the title of the panel they draw in.
+pub fn tabs(active: View, theme: Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
-    for view in VIEWS {
-        spans.push(Span::raw(if view == VIEWS[0] { " " } else { "   " }));
+    for (key, view) in (1..).zip(VIEWS) {
+        if key > 1 {
+            spans.push(Span::styled(" ─ ", theme.dim()));
+        }
         let style = if view == active {
             theme.active()
         } else {
             theme.dim()
         };
-        spans.push(Span::styled(view.title(), style));
+        spans.push(Span::styled(format!("{key} {}", view.title()), style));
     }
-    Line::from(spans)
+    spans
 }
 
 /// The keys of `view`, each one at normal weight before its dim label. Keys
@@ -195,16 +198,22 @@ pub fn notices(trouble: &Trouble, theme: Theme) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Context for the current view, at the right end of the tab line.
-pub fn note(text: String, theme: Theme) -> Line<'static> {
-    Line::from(Span::styled(format!("{text} "), theme.dim())).right_aligned()
+/// Context for the current view, at the right of its panel's border.
+pub fn note(text: String, theme: Theme) -> Vec<Span<'static>> {
+    vec![Span::styled(text, theme.dim())]
 }
 
 /// `text` in at most `width` cells, ending in `…` when it is cut.
 pub fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
-        return text.to_owned();
+        text.to_owned()
+    } else {
+        cut(text, width)
     }
+}
+
+/// The start of `text` in at most `width` cells, the last of them `…`.
+fn cut(text: &str, width: usize) -> String {
     let mut fitted = String::new();
     let mut used = 0;
     for c in text.chars() {
@@ -221,15 +230,19 @@ pub fn fit(text: &str, width: usize) -> String {
     fitted
 }
 
-/// `spans` in at most `width` cells, the first one that does not fit cut
-/// with `…` and the rest left out.
+/// `spans` in at most `width` cells. When they do not all fit, the last
+/// cell shown is `…`, and the spans after it are left out.
 pub fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let total: usize = spans.iter().map(Span::width).sum();
+    if total <= width {
+        return Line::from(spans);
+    }
     let mut line = Line::default();
     let mut room = width;
     for span in spans {
-        if span.width() > room {
+        if span.width() >= room {
             if room > 0 {
-                line.push_span(Span::styled(fit(&span.content, room), span.style));
+                line.push_span(Span::styled(cut(&span.content, room), span.style));
             }
             break;
         }
