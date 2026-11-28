@@ -464,17 +464,33 @@ fn the_meter_splits_its_cells_among_the_healths_in_proportion_with_a_cell_for_ea
         *line,
         format!("│ 6 streams   {}   {counts} │", "█".repeat(60))
     );
-    // 4, 1 and 1 of 6 streams in 60 cells.
+    // 4, 1 and 1 of 6 streams in 60 cells, healthy in green.
     assert_eq!(
         meter(&buffer),
         [
-            run("█", Color::Reset, true, 40),
+            run("█", Color::Green, false, 40),
             run("█", Color::Yellow, false, 10),
             run("█", Color::Red, false, 10),
         ]
     );
-    assert_eq!(style_at(&buffer, 1, "1 degraded").0, Color::Yellow);
-    assert_eq!(style_at(&buffer, 1, "4 healthy").2, Modifier::DIM);
+    // Every figure is a bold number, in its health's colour for a count,
+    // before a dim label or unit.
+    let bold = Modifier::BOLD;
+    for (y, figure, fg, label) in [
+        (1, "6 streams", Color::Reset, " streams"),
+        (1, "4 healthy", Color::Green, " healthy"),
+        (1, "1 degraded", Color::Yellow, " degraded"),
+        (1, "1 down", Color::Red, " down"),
+        (2, "17.4 Mbps", Color::Reset, " Mbps"),
+    ] {
+        assert_eq!(
+            style_at(&buffer, y, figure),
+            (fg, Color::Reset, bold),
+            "{figure}"
+        );
+        let label_style = (Color::Reset, Color::Reset, Modifier::DIM);
+        assert_eq!(style_at(&buffer, y, label), label_style, "{label}");
+    }
 
     // 97, 2 and 1 of 100 in 57 cells come to 55.3, 1.1 and 0.6, and the
     // stream that is down still gets its cell.
@@ -493,7 +509,7 @@ fn the_meter_splits_its_cells_among_the_healths_in_proportion_with_a_cell_for_ea
     assert_eq!(
         meter(&buffer),
         [
-            run("█", Color::Reset, true, 55),
+            run("█", Color::Green, false, 55),
             run("█", Color::Yellow, false, 1),
             run("█", Color::Red, false, 1),
         ]
@@ -504,7 +520,7 @@ fn the_meter_splits_its_cells_among_the_healths_in_proportion_with_a_cell_for_ea
         tui.observe(&format!("cam-{i:03}"), measured(4000.0, 0.1), noon());
     }
     let buffer = tui.buffer(noon());
-    let healthy = run("█", Color::Reset, true, 68);
+    let healthy = run("█", Color::Green, false, 68);
     assert_eq!(meter(&buffer), [healthy, run("█", Color::Red, false, 1)]);
 
     // 5 healthy and 1 paused of 6 in 70 cells: 58.3 and 11.7.
@@ -514,17 +530,40 @@ fn the_meter_splits_its_cells_among_the_healths_in_proportion_with_a_cell_for_ea
         tui.observe(name, measured(2000.0, 0.1), noon());
     }
     let buffer = tui.buffer(noon());
-    assert_eq!(meter(&buffer), [run("█", Color::Reset, true, 80)]);
+    assert_eq!(meter(&buffer), [run("█", Color::Green, false, 80)]);
     let _ = tui.type_keys("p");
     let buffer = tui.buffer(noon());
     assert!(lines(&buffer)[1].ends_with("   5 healthy  1 paused │"));
     assert_eq!(
         meter(&buffer),
         [
-            run("█", Color::Reset, true, 58),
+            run("█", Color::Green, false, 58),
             run("▒", Color::DarkGray, false, 12),
         ]
     );
+}
+
+#[test]
+fn the_summary_panel_takes_colour_while_the_rows_of_healthy_streams_stay_dim() {
+    let mut tui = Tui::new(&SITE);
+    tui.width = 108;
+    for (name, _) in SITE {
+        tui.observe(name, measured(2000.0, 0.1), noon());
+    }
+    tui.ui.status.history = Recording::On;
+    let buffer = tui.buffer(noon());
+    let green = |y: usize, text: &str| style_at(&buffer, y, text).0 == Color::Green;
+    assert!(green(1, "█") && green(1, "6 healthy") && green(2, "on │"));
+    let rows = tui.view_buffer(noon());
+    let healthy = styles(&rows, row_of(&lines(&rows), "parking-north"), 3);
+    let quiet = |&cell: &(Color, Modifier)| cell == (Color::Reset, Modifier::DIM);
+    assert!(healthy.iter().all(quiet), "{healthy:?}");
+
+    // The header that stands in for the panel keeps its quiet style.
+    tui.height = NO_SUMMARY;
+    let buffer = tui.buffer(noon());
+    let header = style_at(&buffer, 0, "6 healthy");
+    assert_eq!(header, (Color::Reset, Color::Reset, Modifier::DIM));
 }
 
 #[test]
@@ -558,31 +597,45 @@ fn the_summary_sums_the_bitrates_measured_now_and_charts_that_total_over_the_obs
     let buffer = tui.buffer(noon());
     let total = &lines(&buffer)[2];
     assert!(total.starts_with("│ 4.0 Mbps    ▅▃█ "), "{total}");
-    assert_eq!(style_at(&buffer, 2, "▅▃█").2, Modifier::DIM);
+    let accent = (Color::Cyan, Color::Reset, Modifier::empty());
+    assert_eq!(style_at(&buffer, 2, "▅▃█"), accent);
     assert_eq!(lines(&buffer)[1].find('█'), total.find('▅'));
 
     // A paused stream measures nothing now, and its past counts for nothing,
-    // so the total holds steady and draws a line.
+    // so the total holds steady and draws a dim line.
     let _ = tui.type_keys("jp");
-    let total = tui.screen(noon())[2].clone();
+    let buffer = tui.buffer(noon());
+    let total = &lines(&buffer)[2];
     assert!(total.starts_with("│ 1.0 Mbps    ─── "), "{total}");
+    let dim = (Color::Reset, Color::Reset, Modifier::DIM);
+    assert_eq!(style_at(&buffer, 2, "───"), dim);
 }
 
 #[test]
 fn the_summary_says_whether_history_records_and_how_alerts_fared() {
     let mut tui = site();
     tui.width = 108;
-    for (target, words, style) in [
-        (Target::Off, "history off", Color::Reset),
-        (Target::Memory, "history on", Color::Reset),
-        (Target::File(None), "history stopped", Color::Red),
+    let dim = (Color::Reset, Color::Reset, Modifier::DIM);
+    for (target, word, style) in [
+        (Target::Off, "off", dim),
+        (
+            Target::Memory,
+            "on",
+            (Color::Green, Color::Reset, Modifier::empty()),
+        ),
+        (
+            Target::File(None),
+            "stopped",
+            (Color::Red, Color::Reset, Modifier::empty()),
+        ),
     ] {
         tui.ui.status.history = Recording::of(&HistoryWriter::start(target, noon()));
         let buffer = tui.buffer(noon());
         let line = &lines(&buffer)[2];
-        assert!(line.ends_with(&format!("   {words} │")), "{line}");
+        assert!(line.ends_with(&format!("   history {word} │")), "{line}");
         assert!(!line.contains("alerts"), "{line}");
-        assert_eq!(style_at(&buffer, 2, words).0, style, "{words}");
+        assert_eq!(style_at(&buffer, 2, "history"), dim, "{word}");
+        assert_eq!(style_at(&buffer, 2, &format!("{word} │")), style, "{word}");
     }
 
     tui.ui.status.history = Recording::On;
@@ -600,7 +653,8 @@ fn the_summary_says_whether_history_records_and_how_alerts_fared() {
         line.ends_with("   history on   alerts 2 sent · 1 failed │"),
         "{line}"
     );
-    assert_eq!(style_at(&buffer, 2, "alerts").2, Modifier::DIM);
+    let plain = (Color::Reset, Color::Reset, Modifier::empty());
+    assert_eq!(style_at(&buffer, 2, "alerts 2 sent"), plain);
     assert_eq!(style_at(&buffer, 2, "· 1 failed").0, Color::Red);
 }
 
