@@ -79,6 +79,8 @@ pub struct StreamUrl {
     pub port: u16,
     pub credentials: Option<Credentials>,
     request_uri: String,
+    /// Where the path begins in `request_uri`.
+    path_start: usize,
 }
 
 impl StreamUrl {
@@ -104,12 +106,14 @@ impl StreamUrl {
             }
         });
 
+        let authority = format!("{}://{}", scheme.as_str(), parts.host_port);
         Ok(Self {
             scheme,
             host: host.to_owned(),
             port,
             credentials,
-            request_uri: format!("{}://{}{}", scheme.as_str(), parts.host_port, parts.rest),
+            path_start: authority.len(),
+            request_uri: authority + parts.rest,
         })
     }
 
@@ -117,6 +121,11 @@ impl StreamUrl {
     /// path exactly as written, without credentials.
     pub fn request_uri(&self) -> &str {
         &self.request_uri
+    }
+
+    /// The path, with any query, as written after the host and port.
+    pub fn path(&self) -> &str {
+        &self.request_uri[self.path_start..]
     }
 }
 
@@ -294,6 +303,21 @@ mod tests {
     fn request_uri_keeps_the_port_as_written() {
         let url = StreamUrl::parse("rtsp://cam.local/s").unwrap();
         assert_eq!(url.request_uri(), "rtsp://cam.local/s");
+    }
+
+    #[test]
+    fn path_is_what_follows_the_host_and_port() {
+        for (url, path) in [
+            (
+                "rtsp://admin:s3cret@192.168.1.10:8554/live/main?ch=1",
+                "/live/main?ch=1",
+            ),
+            ("rtsp://[fe80::1]/s/", "/s/"),
+            ("rtsp://cam.local", ""),
+            ("rtp://239.1.1.1:5004", ""),
+        ] {
+            assert_eq!(StreamUrl::parse(url).unwrap().path(), path, "{url}");
+        }
     }
 
     #[test]
