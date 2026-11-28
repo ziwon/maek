@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use maek_core::health::Thresholds;
 use maek_core::model::StreamSpec;
+use maek_proto::url::redact;
 use serde::Deserialize;
 
 use crate::api::Token;
@@ -46,8 +47,8 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config file {}", path.display()))?;
-        // toml's own Display quotes the failing line, which can hold a
-        // camera password, so report only where it is and what is wrong.
+        // toml's own Display quotes the failing line, and serde's message
+        // can quote a value, so either could show a camera password.
         toml::from_str(&text).map_err(|error| {
             let place = error.span().map(|span| {
                 let before = &text[..span.start];
@@ -60,7 +61,7 @@ impl Config {
                 "invalid config file {}: {}{}",
                 path.display(),
                 place.unwrap_or_default(),
-                error.message()
+                redact_urls(error.message())
             )
         })
     }
@@ -91,6 +92,26 @@ impl Config {
             })
             .collect()
     }
+}
+
+/// Passes each `scheme://…` token in `text` through [`redact`]. A token
+/// ends at whitespace or a quote.
+fn redact_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(separator) = rest.find("://") {
+        let start = rest[..separator]
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            .len();
+        let end = rest[separator..]
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .map_or(rest.len(), |i| separator + i);
+        out.push_str(&rest[..start]);
+        out.push_str(&redact(&rest[start..end]));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `$XDG_CONFIG_HOME/maek/config.toml`, falling back to `~/.config`.
