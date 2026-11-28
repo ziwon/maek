@@ -57,6 +57,17 @@ impl Theme {
         (cell, self.health(health))
     }
 
+    /// A key on the help line, drawn as a chip. Reversed, it takes the
+    /// terminal's own foreground and background, so it reads on a dark
+    /// theme and a light one alike.
+    pub fn chip(self) -> Style {
+        if self.color {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            self.strong()
+        }
+    }
+
     /// The selected row's name, over the style of its row.
     pub fn selected(self, row: Style) -> Style {
         row.remove_modifier(Modifier::DIM)

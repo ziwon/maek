@@ -839,13 +839,16 @@ fn the_views_draw_in_a_dim_rounded_panel_whose_top_border_names_them() {
     }
 }
 
+/// How the help line starts, with the chip of `q`.
+const HELP: &str = "  q  quit";
+
 #[test]
 fn a_narrow_help_line_leaves_out_whole_keys() {
     let mut tui = Tui::cameras();
     tui.width = 80;
     assert_eq!(
         bottom(&tui),
-        " q quit   ↑↓ select   enter detail   s sort   a add   d remove   p pause"
+        "  q  quit   ↑↓  select   enter  detail   s  sort   a  add   d  remove"
     );
 }
 
@@ -1068,23 +1071,40 @@ fn esc_quits_only_from_streams_and_q_or_ctrl_c_always_quit() {
 }
 
 #[test]
-fn help_line_lists_the_keys_of_the_current_view() {
-    let mut tui = Tui::cameras();
-    for (key, help) in [
-        (
-            '1',
-            " q quit   ↑↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-4 view",
-        ),
-        ('2', " q quit   ↑↓ stream   esc back   tab/1-4 view"),
-        ('3', " q quit   ↑↓ scroll   esc back   tab/1-4 view"),
-        ('4', " q quit   ↑↓ select   esc back   tab/1-4 view"),
-    ] {
-        let _ = tui.press([KeyCode::Char(key)]);
-        let buffer = tui.buffer(noon());
-        let help_line = &lines(&buffer)[23];
-        assert_eq!(help_line.trim_end(), help);
-        let dim = |word: &str| style_at(&buffer, 23, word).2.contains(Modifier::DIM);
-        assert!(!dim("q quit") && dim("quit") && !dim("tab/1-4") && dim("view"));
+fn help_line_shows_each_key_of_the_current_view_as_a_chip_before_its_dim_label() {
+    for (color, chip) in [(true, Modifier::REVERSED), (false, Modifier::BOLD)] {
+        let mut tui = Tui::cameras();
+        tui.theme = Theme::new(color);
+        for (key, help) in [
+            (
+                '1',
+                "  q  quit   ↑↓  select   enter  detail   s  sort   a  add   d  remove   p  pause   tab/1-4  view",
+            ),
+            ('2', "  q  quit   ↑↓  stream   esc  back   tab/1-4  view"),
+            ('3', "  q  quit   ↑↓  scroll   esc  back   tab/1-4  view"),
+            ('4', "  q  quit   ↑↓  select   esc  back   tab/1-4  view"),
+        ] {
+            let _ = tui.press([KeyCode::Char(key)]);
+            let buffer = tui.buffer(noon());
+            let help_line = &lines(&buffer)[23];
+            assert_eq!(help_line.trim_end(), help);
+            // A chip is the key between two cells of its style.
+            for chip_text in [" q ", " ↑↓ ", " tab/1-4 "] {
+                let at = help_line[..help_line.find(chip_text).unwrap()]
+                    .chars()
+                    .count();
+                for x in at..at + chip_text.chars().count() {
+                    let cell = &buffer[(x as u16, 23)];
+                    assert_eq!(
+                        (cell.fg, cell.bg, cell.modifier),
+                        (Color::Reset, Color::Reset, chip)
+                    );
+                }
+            }
+            for label in [" quit", " view"] {
+                assert_eq!(style_at(&buffer, 23, label).2, Modifier::DIM, "{label}");
+            }
+        }
     }
 }
 
@@ -1648,7 +1668,7 @@ fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
     let _ = tui.press([KeyCode::Enter]);
     let counts = tui.counts(noon());
     assert!(counts.contains("4 streams"), "{counts}");
-    assert!(bottom(&tui).starts_with(" q quit"));
+    assert!(bottom(&tui).starts_with(HELP));
     let screen = tui.view(noon());
     assert_eq!(
         column(&screen, "NAME", 11),
@@ -1677,14 +1697,14 @@ fn esc_or_enter_on_an_empty_line_closes_the_add_line_without_adding() {
     let _ = tui.type_keys("artp://239.1.1.9:5004");
     assert!(tui.press([KeyCode::Esc]).is_continue());
     assert!(tui.counts(noon()).contains("3 streams"));
-    assert!(bottom(&tui).starts_with(" q quit"));
+    assert!(bottom(&tui).starts_with(HELP));
     assert_eq!(tui.tick(noon()).len(), 3);
 
     let _ = tui.type_keys("a");
     assert_eq!(bottom(&tui), format!(" add stream: {ADD_HINT}"));
     let _ = tui.type_keys("  ");
     let _ = tui.press([KeyCode::Enter]);
-    assert!(bottom(&tui).starts_with(" q quit"));
+    assert!(bottom(&tui).starts_with(HELP));
     assert!(tui.counts(noon()).contains("3 streams"));
 }
 
@@ -1891,7 +1911,7 @@ fn d_asks_before_removing_the_selected_stream() {
     assert_eq!(bottom(&tui), " remove dock? y/n");
     for answer in [KeyCode::Char('n'), KeyCode::Esc, KeyCode::Char('q')] {
         assert!(tui.press([answer]).is_continue(), "{answer:?}");
-        assert!(bottom(&tui).starts_with(" q quit"), "{answer:?}");
+        assert!(bottom(&tui).starts_with(HELP), "{answer:?}");
         assert!(tui.counts(noon()).contains("3 streams"), "{answer:?}");
         let _ = tui.type_keys("d");
     }
@@ -1930,7 +1950,7 @@ fn removing_the_last_listed_stream_selects_the_one_above() {
     let _ = tui.type_keys("dydy");
     assert!(tui.counts(noon()).contains("0 streams"));
     assert!(tui.type_keys("dpjk").is_continue());
-    assert!(bottom(&tui).starts_with(" q quit"));
+    assert!(bottom(&tui).starts_with(HELP));
     let _ = tui.type_keys("2");
     assert!(tui.counts(noon()).contains("0 streams"));
 }
@@ -2062,7 +2082,7 @@ fn add_remove_and_pause_belong_to_the_streams_view() {
         let counts = tui.counts(noon());
         assert!(counts.contains("3 streams"), "{counts}");
         assert!(!counts.contains("paused"), "{counts}");
-        assert!(bottom(&tui).starts_with(" q quit"), "view {view}");
+        assert!(bottom(&tui).starts_with(HELP), "view {view}");
     }
 }
 
@@ -2090,7 +2110,7 @@ fn the_selection_stays_on_its_stream_while_the_api_changes_streams() {
         tui.api("DELETE", "/v1/streams/rtsp%3A%2F%2Fcam-3%2Flive", ""),
         204
     );
-    assert!(bottom(&tui).starts_with(" q quit"), "{}", bottom(&tui));
+    assert!(bottom(&tui).starts_with(HELP), "{}", bottom(&tui));
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("yard"),
@@ -2327,7 +2347,7 @@ fn notices_say_why_history_and_a_capture_stopped_and_which_webhook_fails_in_ever
             " alert to http://127.0.0.1:5669 failed: it answered 500 (2 failed)",
             "view {view}"
         );
-        assert!(screen[23].starts_with(" q quit"), "view {view}");
+        assert!(screen[23].starts_with(HELP), "view {view}");
         for row in 20..23 {
             assert_eq!(buffer[(1, row)].fg, Color::Red, "view {view}");
         }

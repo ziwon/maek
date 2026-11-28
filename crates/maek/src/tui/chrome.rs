@@ -143,8 +143,8 @@ pub fn tabs(active: View, theme: Theme) -> Vec<Span<'static>> {
     spans
 }
 
-/// The keys of `view`, each one at normal weight before its dim label. Keys
-/// that would not fit in `width` are left out whole.
+/// The keys of `view`, each one a chip before its dim label. Keys that would
+/// not fit in `width` are left out whole.
 pub fn help(view: View, theme: Theme, width: u16) -> Line<'static> {
     let keys: &[(&str, &str)] = match view {
         View::Streams => &[
@@ -178,16 +178,15 @@ pub fn help(view: View, theme: Theme, width: u16) -> Line<'static> {
     };
     let mut line = Line::raw(" ");
     for (index, (key, label)) in keys.iter().enumerate() {
-        let key = if index == 0 {
-            format!("{key} ")
-        } else {
-            format!("   {key} ")
-        };
-        if line.width() + key.width() + label.width() >= usize::from(width) {
+        let gap = if index == 0 { "" } else { "  " };
+        let chip = format!(" {key} ");
+        let label = format!(" {label}");
+        if line.width() + gap.len() + chip.width() + label.width() >= usize::from(width) {
             break;
         }
-        line.push_span(key);
-        line.push_span(Span::styled(*label, theme.dim()));
+        line.push_span(gap);
+        line.push_span(Span::styled(chip, theme.chip()));
+        line.push_span(Span::styled(label, theme.dim()));
     }
     line
 }
