@@ -2,8 +2,8 @@
 //! [`Observation`](crate::model::Observation)s for a stream.
 //!
 //! [`run`] monitors one real stream, choosing the collector by URL scheme:
-//! an RTSP session for `rtsp://`, a UDP listener for `rtp://`. [`sim`]
-//! generates synthetic observations instead.
+//! an RTSP session for `rtsp://` and `rtsps://`, a UDP listener for
+//! `rtp://`. [`sim`] generates synthetic observations instead.
 
 mod probe;
 pub mod sim;
@@ -17,6 +17,7 @@ use maek_proto::url::{Scheme, StreamUrl};
 use tokio::time::{Instant, sleep};
 
 use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
+pub use probe::Tls;
 
 const RETRY_MIN: Duration = Duration::from_secs(2);
 const RETRY_MAX: Duration = Duration::from_secs(30);
@@ -25,16 +26,17 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 ///
 /// One observation is sent per interval while the stream can be collected.
 /// When collection fails, the reason is sent and collection is retried with
-/// a growing delay.
+/// a growing delay. `rtsps://` servers are checked against `tls`.
 pub async fn run(
     spec: StreamSpec,
     interval: Duration,
+    tls: Tls,
     observations: Sender<(StreamId, Observation)>,
 ) {
     let report = |observation| observations.send((spec.id.clone(), observation)).is_ok();
     let url = match StreamUrl::parse(&spec.url) {
-        Ok(url) if url.scheme != Scheme::Rtsps => url,
-        _ => {
+        Ok(url) => url,
+        Err(_) => {
             // Retrying cannot fix a URL.
             report(Observation::Unreachable(Unreachable::BadUrl));
             return;
@@ -47,7 +49,7 @@ pub async fn run(
         let Err(end) = match url.scheme {
             Scheme::Rtp => udp::session(&spec.id, &url, interval, &observations).await,
             Scheme::Rtsp | Scheme::Rtsps => {
-                probe::session(&spec, &url, interval, &observations).await
+                probe::session(&spec, &url, interval, &tls, &observations).await
             }
         };
         let End::Failed(observation) = end else {
@@ -110,7 +112,12 @@ mod testing {
     /// Starts a collector for `url`.
     pub fn collect(url: impl Into<String>) -> Inbox {
         let (sender, inbox) = channel();
-        tokio::spawn(run(StreamSpec::from_url(url), INTERVAL, sender));
+        tokio::spawn(run(
+            StreamSpec::from_url(url),
+            INTERVAL,
+            Tls::system(),
+            sender,
+        ));
         inbox
     }
 
@@ -134,7 +141,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn reports_urls_it_cannot_collect_once_and_stops() {
-        for url in ["not a url", "rtsps://cam.local/s", "http://cam.local/s"] {
+        for url in ["not a url", "http://cam.local/s"] {
             let (observation, inbox) = next(collect(url)).await;
             assert_eq!(observation, Observation::Unreachable(Unreachable::BadUrl));
             let stopped = tokio::task::spawn_blocking(move || inbox.recv().is_err());

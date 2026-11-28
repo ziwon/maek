@@ -20,11 +20,16 @@ clap = { version = "4", features = ["derive"] }
 etherparse = "0.21.1"
 jiff = "1.0.3"
 pcap = "2.5.0"
+# TLS uses ring, so a build needs no cmake or OpenSSL.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde_json = "1.0.154"
 signal-hook = { version = "0.4.6", default-features = false }
 thiserror = "2"
 tiny_http = "0.12.0"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [workspace.lints.rust]

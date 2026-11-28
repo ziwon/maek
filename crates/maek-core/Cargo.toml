@@ -8,11 +8,15 @@ license.workspace = true
 
 [dependencies]
 maek-proto.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "macros"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }

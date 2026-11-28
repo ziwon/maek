@@ -1,4 +1,4 @@
-//! Active RTSP collector for `rtsp://`.
+//! Active RTSP collector for `rtsp://` and `rtsps://`.
 //!
 //! Holds one RTSP session open for as long as it works: DESCRIBE, SETUP of
 //! one track, PLAY, then one observation per interval from the RTP packets
@@ -9,6 +9,7 @@
 //! lost.
 
 mod delivery;
+mod link;
 
 use std::convert::Infallible;
 use std::hash::{BuildHasher as _, RandomState};
@@ -20,14 +21,14 @@ use maek_proto::auth::{Challenge, ClientNonce};
 use maek_proto::rtsp::{Decoder, Frame, Method, Request, Response};
 use maek_proto::sdp::{MediaKind, SessionDescription, resolve_control};
 use maek_proto::url::{Credentials, StreamUrl};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 use super::End;
 use super::track::Track;
 use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
 use delivery::Delivery;
+use link::Link;
+pub use link::Tls;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,18 +49,14 @@ pub(super) async fn session(
     spec: &StreamSpec,
     url: &StreamUrl,
     interval: Duration,
+    tls: &Tls,
     observations: &Sender<(StreamId, Observation)>,
 ) -> Result<Infallible, End> {
     let request_uri = url.request_uri();
 
     let started = Instant::now();
-    let stream = within(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((url.host.as_str(), url.port)),
-    )
-    .await?
-    .map_err(|_| Unreachable::ConnectFailed)?;
-    let mut connection = Connection::new(stream);
+    let link = Link::open(url, spec.tls_verify, tls).await?;
+    let mut connection = Connection::new(link);
 
     let accept_sdp = [("Accept", "application/sdp")];
     let mut describe = connection
@@ -180,16 +177,16 @@ impl Auth {
 }
 
 struct Connection {
-    stream: TcpStream,
+    link: Link,
     decoder: Decoder,
     cseq: u32,
     auth: Option<Auth>,
 }
 
 impl Connection {
-    fn new(stream: TcpStream) -> Self {
+    fn new(link: Link) -> Self {
         Self {
-            stream,
+            link,
             decoder: Decoder::new(),
             cseq: 0,
             auth: None,
@@ -220,7 +217,7 @@ impl Connection {
                     .authorization(&auth.credentials, method.as_str(), uri, client_nonce),
             );
         }
-        self.stream
+        self.link
             .write_all(request.encode().as_bytes())
             .await
             .map_err(|_| Unreachable::ConnectFailed)?;
@@ -238,7 +235,7 @@ impl Connection {
             {
                 return Ok(frame);
             }
-            match self.stream.read(&mut chunk).await {
+            match self.link.read(&mut chunk).await {
                 Ok(read) if read > 0 => self.decoder.push(&chunk[..read]),
                 _ => return Err(Unreachable::ConnectFailed.into()),
             }
@@ -269,9 +266,16 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use maek_proto::rtsp::Transport;
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use rustls::{RootCertStore, ServerConfig};
+    use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
     use tokio::net::{TcpListener, UdpSocket};
     use tokio::time::sleep;
+    use tokio_rustls::TlsAcceptor;
 
     use super::super::testing::*;
     use super::*;
@@ -301,7 +305,7 @@ mod tests {
     /// Speaks just enough RTSP to stand in for a camera. After PLAY it sends
     /// a packet every 2 ms, skipping every tenth sequence number and marking
     /// every fifth packet as the end of a frame.
-    async fn serve(mut socket: TcpStream, camera: Camera) {
+    async fn serve(mut socket: impl AsyncRead + AsyncWrite + Unpin, camera: Camera) {
         let mut inbox = Vec::new();
         let mut udp = None;
         loop {
@@ -392,7 +396,8 @@ mod tests {
                 }
                 _ => reply("501 Not Implemented", "", ""),
             };
-            if socket.write_all(response.as_bytes()).await.is_err() {
+            if socket.write_all(response.as_bytes()).await.is_err() || socket.flush().await.is_err()
+            {
                 return;
             }
 
@@ -427,7 +432,7 @@ mod tests {
                     frame.extend_from_slice(&packet);
                     // A frame on the RTCP channel, which the probe must skip.
                     frame.extend_from_slice(b"$\x05\x00\x04junk");
-                    if socket.write_all(&frame).await.is_err() {
+                    if socket.write_all(&frame).await.is_err() || socket.flush().await.is_err() {
                         return;
                     }
                     sleep(Duration::from_millis(2)).await;
@@ -448,7 +453,74 @@ mod tests {
         let mut spec = StreamSpec::from_url(format!("rtsp://{user_info}127.0.0.1:{port}/live"));
         spec.transport = transport;
         let (sender, inbox) = std::sync::mpsc::channel();
-        tokio::spawn(super::super::run(spec, INTERVAL, sender));
+        tokio::spawn(super::super::run(spec, INTERVAL, Tls::system(), sender));
+        inbox
+    }
+
+    /// A certificate authority of the tests' own.
+    struct Authority(CertifiedIssuer<'static, KeyPair>);
+
+    impl Authority {
+        fn new() -> Self {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            Self(CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap())
+        }
+
+        fn root(&self) -> Tls {
+            let mut roots = RootCertStore::empty();
+            roots.add(self.0.der().clone()).unwrap();
+            Tls::trusting(roots)
+        }
+
+        /// A server certificate for `params`, and its key.
+        fn issue(&self, params: CertificateParams) -> Identity {
+            let key = KeyPair::generate().unwrap();
+            let certificate = params.signed_by(&key, &self.0).unwrap();
+            Identity(certificate.der().clone(), key)
+        }
+
+        fn issue_for(&self, name: &str) -> Identity {
+            self.issue(CertificateParams::new([name.to_owned()]).unwrap())
+        }
+    }
+
+    struct Identity(CertificateDer<'static>, KeyPair);
+
+    /// Serves `camera` over TLS with `identity`, and starts a collector for
+    /// it that checks certificates against `tls` when `verify` is on.
+    async fn probe_tls(
+        camera: Camera,
+        user_info: &str,
+        Identity(certificate, key): Identity,
+        tls: Tls,
+        verify: bool,
+    ) -> Inbox {
+        let key = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        let config =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate], key)
+                .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(stream) = acceptor.accept(socket).await {
+                        serve(stream, camera).await;
+                    }
+                });
+            }
+        });
+        let mut spec = StreamSpec::from_url(format!("rtsps://{user_info}127.0.0.1:{port}/live"));
+        spec.tls_verify = verify;
+        let (sender, inbox) = std::sync::mpsc::channel();
+        tokio::spawn(super::super::run(spec, INTERVAL, tls, sender));
         inbox
     }
 
@@ -554,6 +626,92 @@ mod tests {
             observation,
             Observation::Unreachable(Unreachable::ConnectFailed)
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_tls_measures_a_server_the_roots_trust() {
+        let authority = Authority::new();
+        let identity = authority.issue_for("127.0.0.1");
+        let inbox = probe_tls(Camera::Open, "", identity, authority.root(), true).await;
+        let (first, inbox) = next(inbox).await;
+        assert_measures_the_fake_stream(first);
+        let (second, _inbox) = next(inbox).await;
+        assert_measures_the_fake_stream(second);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_tls_authenticates_with_credentials_from_the_url() {
+        let authority = Authority::new();
+        let identity = authority.issue_for("127.0.0.1");
+        let inbox = probe_tls(
+            Camera::Locked,
+            "admin:secret@",
+            identity,
+            authority.root(),
+            true,
+        )
+        .await;
+        let (observation, _inbox) = next(inbox).await;
+        assert_measures_the_fake_stream(observation);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_tls_an_untrusted_certificate_is_refused_unless_verification_is_off() {
+        let trusted = Authority::new();
+        let unknown = Authority::new();
+        let named = |name: &str| CertificateParams::new([name.to_owned()]).unwrap();
+        let mut expired = named("127.0.0.1");
+        expired.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        expired.not_after = rcgen::date_time_ymd(2021, 1, 1);
+        let untrusted = [
+            (&unknown, named("127.0.0.1")),
+            (&trusted, named("cam.local")),
+            (&trusted, expired),
+        ];
+        for (case, (issuer, params)) in untrusted.into_iter().enumerate() {
+            let identity = issuer.issue(params.clone());
+            let inbox = probe_tls(Camera::Open, "", identity, trusted.root(), true).await;
+            let (observation, _inbox) = next(inbox).await;
+            assert_eq!(
+                observation,
+                Observation::Unreachable(Unreachable::CertificateNotTrusted),
+                "case {case}"
+            );
+
+            let identity = issuer.issue(params);
+            let inbox = probe_tls(Camera::Open, "", identity, trusted.root(), false).await;
+            let (observation, _inbox) = next(inbox).await;
+            assert_measures_the_fake_stream(observation);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn over_tls_a_peer_that_does_not_speak_tls_fails_the_handshake() {
+        let quiet = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let quiet_port = quiet.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = quiet.accept().await {
+                tokio::spawn(serve(socket, Camera::Open));
+            }
+        });
+        let blunt = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blunt_port = blunt.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = blunt.accept().await {
+                let _ = socket
+                    .write_all(b"RTSP/1.0 400 Bad Request\r\nCSeq: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        for port in [quiet_port, blunt_port] {
+            let inbox = collect(format!("rtsps://127.0.0.1:{port}/live"));
+            let (observation, _inbox) = next(inbox).await;
+            assert_eq!(
+                observation,
+                Observation::Unreachable(Unreachable::TlsHandshakeFailed),
+                "port {port}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

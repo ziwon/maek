@@ -70,7 +70,8 @@ impl Delivery {
             }
             RtspTransport::Udp => {
                 let ip = connection
-                    .stream
+                    .link
+                    .tcp()
                     .local_addr()
                     .map_err(|_| Unreachable::BindFailed)?
                     .ip();
@@ -93,7 +94,8 @@ impl Delivery {
                 }
                 let server = Server {
                     ip: connection
-                        .stream
+                        .link
+                        .tcp()
                         .peer_addr()
                         .map_err(|_| Unreachable::ConnectFailed)?
                         .ip(),

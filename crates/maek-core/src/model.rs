@@ -57,8 +57,11 @@ pub struct StreamSpec {
     pub name: String,
     /// Full URL, possibly with credentials. Never log this; log `id`.
     pub url: String,
-    /// Used only by `rtsp://` streams.
+    /// Used only by `rtsp://` and `rtsps://` streams.
     pub transport: RtspTransport,
+    /// Used only by `rtsps://` streams. Without it, maek accepts any
+    /// certificate the server presents.
+    pub tls_verify: bool,
 }
 
 impl StreamSpec {
@@ -71,6 +74,7 @@ impl StreamSpec {
             id,
             url,
             transport: RtspTransport::default(),
+            tls_verify: true,
         }
     }
 
@@ -81,6 +85,7 @@ impl StreamSpec {
             name: name.into(),
             url,
             transport: RtspTransport::default(),
+            tls_verify: true,
         }
     }
 }
@@ -134,6 +139,12 @@ pub enum Unreachable {
     /// The peer answered with something that is not RTSP.
     BadResponse,
     ServerError(u16),
+    /// No TLS session came up: the peer does not speak TLS, or shares no
+    /// protocol version with maek.
+    TlsHandshakeFailed,
+    /// The server's certificate has an unknown issuer, has expired, or names
+    /// another host.
+    CertificateNotTrusted,
 }
 
 impl fmt::Display for Unreachable {
@@ -145,6 +156,8 @@ impl fmt::Display for Unreachable {
             Self::Timeout => f.write_str("timed out"),
             Self::BadResponse => f.write_str("not an RTSP server"),
             Self::ServerError(status) => write!(f, "server answered {status}"),
+            Self::TlsHandshakeFailed => f.write_str("TLS handshake failed"),
+            Self::CertificateNotTrusted => f.write_str("certificate not trusted"),
         }
     }
 }

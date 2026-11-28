@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
-use maek_core::collect::{self, sim::Sim};
+use maek_core::collect::{self, Tls, sim::Sim};
 use maek_core::model::{Observation, RtspTransport, StreamId, StreamSpec};
 use maek_core::monitor::{Monitor, Transition};
 use tokio::runtime::Runtime;
@@ -26,6 +26,7 @@ pub enum Source {
         observations: Receiver<(StreamId, Observation)>,
         interval: Duration,
         rtsp_transport: RtspTransport,
+        tls: Tls,
         /// Runs the collectors; dropping it stops them.
         runtime: Runtime,
     },
@@ -46,8 +47,9 @@ impl Source {
         source
     }
 
-    /// Starts one collector per stream on a background runtime.
-    /// `rtsp_transport` is for streams added later that name no transport.
+    /// Starts one collector per stream on a background runtime, checking
+    /// `rtsps://` servers against the system's trusted roots. `rtsp_transport`
+    /// is for streams added later that name no transport.
     pub fn live(
         streams: &[StreamSpec],
         interval: Duration,
@@ -65,6 +67,7 @@ impl Source {
             observations,
             interval,
             rtsp_transport,
+            tls: Tls::system(),
             runtime,
         };
         for stream in streams {
@@ -80,11 +83,16 @@ impl Source {
                 collectors,
                 sender,
                 interval,
+                tls,
                 runtime,
                 ..
             } => {
-                let collector =
-                    runtime.spawn(collect::run(stream.clone(), *interval, sender.clone()));
+                let collector = runtime.spawn(collect::run(
+                    stream.clone(),
+                    *interval,
+                    tls.clone(),
+                    sender.clone(),
+                ));
                 collectors.insert(stream.id.clone(), collector);
             }
         }
