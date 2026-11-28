@@ -4,8 +4,12 @@
 //! [`Discovery`] is sans-I/O. It takes each captured frame with the time it
 //! was captured and never touches a socket, file or clock, so tests feed it
 //! frames they build. [`render`] writes its [`Findings`] as maek config.
+//! With the `pcap` feature, [`report`] reads a capture file or an interface
+//! through libpcap and does both.
 
 mod discovery;
+#[cfg(feature = "pcap")]
+mod read;
 mod report;
 mod rtp;
 mod rtsp;
@@ -14,4 +18,6 @@ mod tcp;
 pub use discovery::{
     Carrier, Discovery, Findings, Group, Link, MulticastStream, Rate, RtpFlow, RtspStream,
 };
+#[cfg(feature = "pcap")]
+pub use read::{CaptureError, report};
 pub use report::{Source, render};

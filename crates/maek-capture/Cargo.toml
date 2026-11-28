@@ -6,9 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Reading capture files and interfaces through libpcap. Without it, the
+# crate needs no libpcap to build or test.
+pcap = ["dep:pcap", "dep:thiserror"]
+
 [dependencies]
 etherparse.workspace = true
 maek-proto.workspace = true
+pcap = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 
 [lints]
 workspace = true
