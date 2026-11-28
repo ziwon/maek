@@ -5,6 +5,7 @@ mod chrome;
 mod detail;
 mod events;
 mod history;
+mod panels;
 mod prompt;
 mod streams;
 mod table;
@@ -21,7 +22,6 @@ use maek_core::health::Health;
 use maek_core::model::{Observation, StreamId};
 use maek_core::monitor::Monitor;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
 use ratatui::text::Text;
 use ratatui::{DefaultTerminal, Frame};
 
@@ -370,17 +370,22 @@ fn draw(
 ) {
     let width = frame.area().width;
     let notices = chrome::notices(&ui.trouble, theme);
-    let [header, rule, tabs, _, body, _, notices_area, help] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(notices.len() as u16),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
+    let selected = monitor.streams().get(ui.selected);
+    let streams_view = ui.view == View::Streams && selected.is_some();
+    let panels::Areas {
+        header,
+        rule,
+        tabs,
+        views: body,
+        strip,
+        notices: notices_area,
+        help,
+    } = panels::areas(
+        frame.area(),
+        monitor.streams().len(),
+        notices.len() as u16,
+        streams_view,
+    );
     frame.render_widget(chrome::header(monitor, now, zone, theme, width), header);
     frame.render_widget(chrome::rule(theme, width), rule);
     frame.render_widget(chrome::tabs(ui.view, theme), tabs);
@@ -391,6 +396,9 @@ fn draw(
             let note = chrome::note(format!("by {}", ui.sort.label()), theme);
             frame.render_widget(note, tabs);
             streams::render(frame, body, monitor, ui.selected, ui.sort, now, theme);
+            if let (Some(area), Some(stream)) = (strip, selected) {
+                streams::render_strip(frame, area, stream, now, monitor.thresholds(), theme);
+            }
         }
         View::Detail => {
             if let Some(stream) = monitor.streams().get(ui.selected) {
@@ -418,10 +426,7 @@ fn draw(
         }
     }
     match &ui.prompt {
-        Some(asking) => {
-            let selected = monitor.streams().get(ui.selected);
-            prompt::render(frame, help, asking, selected, theme);
-        }
+        Some(asking) => prompt::render(frame, help, asking, selected, theme),
         None => frame.render_widget(chrome::help(ui.view, theme, width), help),
     }
 }

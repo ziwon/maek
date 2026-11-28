@@ -112,11 +112,6 @@ pub fn names(streams: &[StreamState]) -> impl Iterator<Item = &str> {
     streams.iter().map(|stream| stream.spec.name.as_str())
 }
 
-/// Lines the strip takes: a blank, a rule, the stream's title and its charts.
-const STRIP: u16 = 4;
-/// The strip shows only while the table keeps all its rows, or this many.
-const STRIP_KEEPS: usize = 10;
-
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -134,28 +129,7 @@ pub fn render(
         .map(|&i| row(&streams[i], now, limits, theme))
         .collect();
     let selected_row = order.iter().position(|&i| i == selected);
-    let keeps = rows.len().min(STRIP_KEEPS) as u16;
-    let strip = selected_row.is_some() && area.height >= STRIP + 1 + keeps;
-    let table_height = (rows.len() as u16)
-        .saturating_add(1)
-        .min(area.height - if strip { STRIP } else { 0 });
-    let [table_area, below] =
-        Layout::vertical([Constraint::Length(table_height), Constraint::Min(0)]).areas(area);
-    table::render(
-        frame,
-        table_area,
-        &columns(streams),
-        &rows,
-        selected_row,
-        theme,
-    );
-    if strip {
-        let area = Rect {
-            height: STRIP,
-            ..below
-        };
-        render_strip(frame, area, &streams[selected], now, limits, theme);
-    }
+    table::render(frame, area, &columns(streams), &rows, selected_row, theme);
 }
 
 /// The stream's cells, all in the style of its health.
@@ -255,7 +229,7 @@ fn trend(stream: &StreamState, limits: &Thresholds) -> String {
 /// The selected stream under a rule: its name, URL and what INFO says of it,
 /// with how long it has held its health at the right, and over a line of
 /// small bitrate, loss and jitter charts with their latest values.
-fn render_strip(
+pub fn render_strip(
     frame: &mut Frame,
     area: Rect,
     stream: &StreamState,
