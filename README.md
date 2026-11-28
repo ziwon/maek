@@ -13,7 +13,9 @@ Status: early.
 | `rtp://group:port` | Joins the multicast group and measures the RTP it receives |
 | `rtp://local-address:port` | Listens on that local address, e.g. `rtp://0.0.0.0:5004` |
 
-`maek --demo` simulates streams instead.
+`maek --demo` simulates streams instead. `--capture IFACE` and
+`--capture-file FILE` measure them in captured packets, without connecting
+([Measuring captured traffic](#measuring-captured-traffic)).
 
 ## The TUI
 
@@ -48,8 +50,9 @@ in every view, for as long as it lasts:
  alert to http://127.0.0.1:9665 failed: connection refused (2 failed)
 ```
 
-The first line stays once history stops. An alert line belongs to one
-webhook. It shows the newest failure and how many alerts to that webhook
+The first line stays once history stops. A capture that stops, because its
+interface went away or its file is damaged, shows `capture stopped:` and why
+in the same way. An alert line belongs to one webhook. It shows the newest failure and how many alerts to that webhook
 failed since maek started, and it goes away once an alert to that webhook is
 delivered.
 
@@ -385,20 +388,75 @@ url = "rtp://239.1.1.1:5004"
 
 Nothing found prints `# no streams found in <file or interface>` and exits 0.
 
+## Measuring captured traffic
+
+Each stream maek measures over the network costs its camera one more
+session, and many cameras allow only two or three. On a switch's mirror
+port, or on the recorder itself, the streams are already on the wire, and
+maek can measure the packets it captures instead. That adds no load, and it
+measures the stream the recorder actually receives, with its real loss. Like
+`maek sense`, it needs a build with `--features capture`. Other builds say
+so and exit 1.
+
+```console
+$ maek -c streams.toml --capture eth0            # as root, or with CAP_NET_RAW and CAP_NET_ADMIN
+$ maek --headless -c streams.toml --capture-file lobby.pcap
+lobby degraded bitrate=1538kbps loss=5.00% jitter=0.0ms fps=25.0
+```
+
+maek opens no session and listens on no port. It matches packets to
+streams as follows:
+
+- An `rtp://` stream is the UDP sent to its address and port.
+- An `rtsp://` stream is the session whose requests name its URL, or its
+  path on its server's address and port. A host name is resolved once, when
+  the stream is added. maek measures the track it would measure itself, the
+  first video track of the DESCRIBE reply, interleaved on the connection or
+  in the UDP ports its SETUP reply named. The SDP gives the clock rate, and
+  fps for video.
+- A session that began before the capture is picked up at its next request
+  that names the URL, such as a keepalive, and measured from the next whole
+  interval. Until then it reads `unmeasured not seen on the wire`, as does
+  RTP over UDP whose SETUP the capture missed. Without the DESCRIBE reply,
+  maek measures the first interleaved channel that carries RTP, and reports
+  no fps.
+- An `rtsps://` stream reads `unmeasured encrypted`. A capture cannot see
+  inside TLS.
+- When libpcap drops packets, maek cannot tell that loss from the network's,
+  so that interval reads `unmeasured capture dropped packets`.
+- `transport` and `tls_verify` do not apply. Adding, removing and pausing
+  streams in the TUI or through the API change what maek matches.
+
+Each interval of capture time, starting at a whole multiple of the
+interval, gives one observation per stream. The interval the capture began
+in gives none, since the capture saw only part of it.
+
+With no stream URLs, and no streams in `-c` or the default config, maek
+monitors what it finds: each RTSP session and multicast RTP flow `maek
+sense` would list, from the interval after it appears. A stream that stops
+stays, and reads `unmeasured no packets`, so it can alert.
+
+`--capture-file` replays a pcap or pcapng file as fast as it reads. Time is
+the capture's, so `FOR`, the Events and History views, `--events` and the
+API all give the time the packets were captured. As with `--demo`, history
+stays in memory and alerts are off. `--headless` exits 0 at the end of the
+file, and the TUI keeps the last state on screen until you quit.
+
 ## Layout
 
 | Crate | Role | May depend on |
 |---|---|---|
 | `crates/maek-proto` | Sans-I/O parsing: RTSP, SDP, RTP, RTCP, URLs, auth | nothing in the workspace |
 | `crates/maek-core` | Stream model, health classification, alert rules, collectors | `maek-proto` |
-| `crates/maek-capture` | Finding RTSP sessions, RTP flows and multicast groups in captured frames, and reading frames through libpcap with its `pcap` feature | `maek-proto` |
+| `crates/maek-capture` | Finding RTSP sessions, RTP flows and multicast groups in captured frames, measuring the streams in them, and reading frames through libpcap with its `pcap` feature | `maek-proto`, `maek-core` |
 | `crates/maek-history` | Health changes kept in SQLite, and the time each stream spent in each state | `maek-core` |
 | `crates/maek` | The `maek` binary: CLI, TUI, headless output, webhook delivery | `maek-core`, `maek-history`, and `maek-capture` with the `capture` feature |
 
 Rules the split exists to enforce:
 
 - `maek-proto` never touches a socket or a clock; arrival times are passed in.
-- `maek-capture`'s `Discovery` never touches a socket, file or clock; each frame comes with its capture time. Only its reader touches libpcap.
+- `maek-capture`'s `Discovery` and `Tap` never touch a socket, file or clock; each frame comes with its capture time. Only its reader touches libpcap.
+- A front end takes its time from its source, so a replay runs in capture time throughout.
 - A default build never links libpcap; only `--features capture` does.
 - `maek-core` never touches a terminal, so it can run headless.
 - Health is decided in one place, `maek_core::health::classify`.
