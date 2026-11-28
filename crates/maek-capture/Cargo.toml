@@ -13,6 +13,7 @@ pcap = ["dep:pcap", "dep:thiserror"]
 
 [dependencies]
 etherparse.workspace = true
+maek-core.workspace = true
 maek-proto.workspace = true
 pcap = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }

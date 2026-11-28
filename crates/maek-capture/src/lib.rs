@@ -1,11 +1,13 @@
-//! Finds what to monitor in captured traffic: RTSP sessions, RTP flows over
-//! UDP, and the multicast groups hosts join.
+//! Reads captured traffic: finds what to monitor in it, RTSP sessions, RTP
+//! flows over UDP and the multicast groups hosts join, and measures the
+//! streams it carries.
 //!
-//! [`Discovery`] is sans-I/O. It takes each captured frame with the time it
-//! was captured and never touches a socket, file or clock, so tests feed it
-//! frames they build. [`render`] writes its [`Findings`] as maek config.
-//! With the `pcap` feature, [`report`] reads a capture file or an interface
-//! through libpcap and does both.
+//! [`Discovery`] and [`Tap`] are sans-I/O. They take each captured frame with
+//! the time it was captured and never touch a socket, file or clock, so tests
+//! feed them frames they build. [`render`] writes Discovery's [`Findings`] as
+//! maek config, and the Tap yields an observation per stream for each window
+//! of capture time. With the `pcap` feature, [`report`] reads a capture file
+//! or an interface through libpcap and runs Discovery over it.
 
 mod discovery;
 #[cfg(feature = "pcap")]
@@ -13,6 +15,7 @@ mod read;
 mod report;
 mod rtp;
 mod rtsp;
+mod tap;
 mod tcp;
 #[cfg(test)]
 mod testing;
@@ -24,4 +27,5 @@ pub use discovery::{
 #[cfg(feature = "pcap")]
 pub use read::{CaptureError, report};
 pub use report::{Source, render};
+pub use tap::{Tap, Window};
 pub use wire::Link;

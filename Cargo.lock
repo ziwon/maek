@@ -764,6 +764,7 @@ name = "maek-capture"
 version = "0.1.0"
 dependencies = [
  "etherparse",
+ "maek-core",
  "maek-proto",
  "pcap",
  "thiserror",

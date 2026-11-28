@@ -1,9 +1,12 @@
 //! Captured frames decoded into what they carry: UDP datagrams, IGMP
-//! reports, and the RTSP sessions found in TCP with their interleaved media.
+//! reports, and the RTSP sessions found in TCP with their requests, replies
+//! and interleaved media. [`Discovery`](crate::Discovery) and
+//! [`Tap`](crate::Tap) both read frames through it.
 
 use std::net::{IpAddr, SocketAddr};
 
 use etherparse::{IgmpSlice, NetSlice, SlicedPacket, TransportSlice};
+use maek_proto::rtsp::Method;
 
 use crate::rtsp::{Connections, Segment, Session};
 
@@ -31,9 +34,22 @@ pub(crate) enum Event<'a> {
         member: IpAddr,
         report: &'a IgmpSlice<'a>,
     },
-    /// Data the server interleaved on the connection of the session at
-    /// index `session`.
-    Interleaved { session: usize, payload: &'a [u8] },
+    /// A client asked for an `rtsp://` URL on the session at index `session`.
+    Request {
+        session: usize,
+        state: &'a Session,
+        method: Method,
+        /// The request URL without credentials.
+        url: &'a str,
+    },
+    /// The server answered a request on the session.
+    Reply { session: usize, state: &'a Session },
+    /// Data the server interleaved on the session's connection.
+    Interleaved {
+        session: usize,
+        channel: u8,
+        payload: &'a [u8],
+    },
 }
 
 /// The frame decoder, with the TCP connections it follows.

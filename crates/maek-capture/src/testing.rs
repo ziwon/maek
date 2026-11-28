@@ -126,4 +126,9 @@ impl Connection {
         }
         frames
     }
+
+    /// The one segment that carries `bytes` from `side`.
+    pub fn segment(&mut self, side: Side, bytes: &[u8]) -> Vec<u8> {
+        self.send(side, bytes, &[]).remove(0)
+    }
 }

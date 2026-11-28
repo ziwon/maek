@@ -1,12 +1,12 @@
 //! RTSP sessions found in TCP traffic by what the client sends, on any port.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use maek_proto::rtsp::{
     Decoder, Frame, Method, ReceivedRequest, RequestDecoder, Response, Transport,
 };
-use maek_proto::sdp::SessionDescription;
+use maek_proto::sdp::{MediaKind, SessionDescription, resolve_control};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::discovery::Carrier;
@@ -175,7 +175,16 @@ impl Connections {
                 let session = &mut self.sessions[*index];
                 loop {
                     match decoder.next_request() {
-                        Ok(Some(request)) => session.request(&request),
+                        Ok(Some(request)) => {
+                            if let Some(url) = session.request(&request) {
+                                sink(Event::Request {
+                                    session: *index,
+                                    state: session,
+                                    method: request.method,
+                                    url: &url,
+                                });
+                            }
+                        }
                         Ok(None) => break false,
                         Err(_) => break true,
                     }
@@ -186,10 +195,17 @@ impl Connections {
                 let session = &mut self.sessions[*index];
                 loop {
                     match decoder.next_frame() {
-                        Ok(Some(Frame::Response(response))) => session.response(&response),
-                        Ok(Some(Frame::Interleaved { payload, .. })) => {
+                        Ok(Some(Frame::Response(response))) => {
+                            session.response(&response);
+                            sink(Event::Reply {
+                                session: *index,
+                                state: session,
+                            });
+                        }
+                        Ok(Some(Frame::Interleaved { channel, payload })) => {
                             sink(Event::Interleaved {
                                 session: *index,
+                                channel,
                                 payload: &payload,
                             });
                         }
@@ -251,12 +267,70 @@ pub(crate) struct Session {
     /// The best URL yet for the presentation, with the rank of the request
     /// that named it; lower is better.
     url: Option<(u8, String)>,
-    /// The method of each request not answered yet, by CSeq.
-    awaiting: HashMap<u32, Method>,
+    /// Every `rtsp://` URL requested, without credentials, once each.
+    pub(crate) urls: Vec<String>,
+    /// The method and URI of each request not answered yet, by CSeq.
+    awaiting: HashMap<u32, (Method, String)>,
     pub(crate) auth_required: bool,
     pub(crate) tracks: Option<usize>,
-    /// Each successful SETUP reply's transport, in order.
-    setups: Vec<Transport>,
+    /// The track maek measures, from the last DESCRIBE reply.
+    described: Option<Described>,
+    /// Each successful SETUP reply that named a transport, in order.
+    setups: Vec<Setup>,
+}
+
+/// The track of a DESCRIBE reply's SDP that maek measures: the first video
+/// track, or the first track when there is no video.
+#[derive(Debug)]
+struct Described {
+    /// Its control URL, resolved the way a client resolves it for SETUP.
+    control: String,
+    clock: Clock,
+}
+
+#[derive(Debug)]
+struct Setup {
+    uri: String,
+    transport: Transport,
+}
+
+/// What the SDP says of the measured track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Clock {
+    pub(crate) rate: Option<u32>,
+    /// The track is video, so the RTP marker bit ends a frame.
+    pub(crate) video: bool,
+}
+
+/// How the measured track's RTP reaches the client, as a SETUP reply set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// On this interleaved channel of the RTSP connection.
+    Interleaved(u8),
+    /// In datagrams from the server's address, from its RTP port when the
+    /// reply named one, to the client's RTP port.
+    Udp {
+        server: IpAddr,
+        server_port: Option<u16>,
+        client: SocketAddr,
+    },
+}
+
+impl Delivery {
+    pub(crate) fn carries(&self, from: SocketAddr, to: SocketAddr) -> bool {
+        match *self {
+            Self::Interleaved(_) => false,
+            Self::Udp {
+                server,
+                server_port,
+                client,
+            } => {
+                from.ip() == server
+                    && server_port.is_none_or(|port| port == from.port())
+                    && to == client
+            }
+        }
+    }
 }
 
 impl Session {
@@ -265,9 +339,11 @@ impl Session {
             client,
             server,
             url: None,
+            urls: Vec::new(),
             awaiting: HashMap::new(),
             auth_required: false,
             tracks: None,
+            described: None,
             setups: Vec::new(),
         }
     }
@@ -279,7 +355,8 @@ impl Session {
 
     /// How the first SETUP reply said RTP would travel.
     pub(crate) fn carrier(&self) -> Option<Carrier> {
-        self.setups.iter().find_map(|transport| {
+        self.setups.iter().find_map(|setup| {
+            let transport = setup.transport;
             if transport.interleaved.is_some() {
                 Some(Carrier::Tcp)
             } else if transport.client_port.is_some() || transport.server_port.is_some() {
@@ -292,15 +369,50 @@ impl Session {
 
     /// Where SETUP replies said RTP over UDP would go.
     pub(crate) fn udp_destinations(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.setups.iter().filter_map(|transport| {
-            let (rtp, _) = transport.client_port?;
+        self.setups.iter().filter_map(|setup| {
+            let (rtp, _) = setup.transport.client_port?;
             Some(SocketAddr::new(self.client.ip(), rtp))
         })
     }
 
-    fn request(&mut self, request: &ReceivedRequest) {
+    /// The SDP's measured track, once the capture saw a DESCRIBE reply.
+    pub(crate) fn clock(&self) -> Option<Clock> {
+        self.described.as_ref().map(|described| described.clock)
+    }
+
+    /// How the measured track's RTP travels: as the SETUP of the SDP's
+    /// track set it, or the first SETUP when none names that track.
+    pub(crate) fn delivery(&self) -> Option<Delivery> {
+        let named = self.setups.iter().find(|setup| {
+            self.described
+                .as_ref()
+                .is_some_and(|described| setup.uri == described.control)
+        });
+        let transport = named.or(self.setups.first())?.transport;
+        if let Some((rtp, _)) = transport.interleaved {
+            return Some(Delivery::Interleaved(rtp));
+        }
+        let (rtp, _) = transport.client_port?;
+        Some(Delivery::Udp {
+            server: self.server.ip(),
+            server_port: transport.server_port.map(|(rtp, _)| rtp),
+            client: SocketAddr::new(self.client.ip(), rtp),
+        })
+    }
+
+    /// Reads a request. Returns its URL without credentials when it asks
+    /// for an `rtsp://` URL.
+    fn request(&mut self, request: &ReceivedRequest) -> Option<String> {
         if let Some(cseq) = request.cseq() {
-            self.awaiting.insert(cseq, request.method);
+            self.awaiting
+                .insert(cseq, (request.method, request.uri.clone()));
+        }
+        if !StreamUrl::parse(&request.uri).is_ok_and(|url| url.scheme == Scheme::Rtsp) {
+            return None;
+        }
+        let url = redact(&request.uri);
+        if !self.urls.contains(&url) {
+            self.urls.push(url.clone());
         }
         // DESCRIBE names the presentation and PLAY its aggregate; SETUP
         // names a track, which serves only when nothing better was seen.
@@ -310,26 +422,46 @@ impl Session {
             Method::Setup => 3,
             _ => 2,
         };
-        let is_rtsp = StreamUrl::parse(&request.uri).is_ok_and(|url| url.scheme == Scheme::Rtsp);
-        if is_rtsp && self.url.as_ref().is_none_or(|(best, _)| rank < *best) {
-            self.url = Some((rank, redact(&request.uri)));
+        if self.url.as_ref().is_none_or(|(best, _)| rank < *best) {
+            self.url = Some((rank, url.clone()));
         }
+        Some(url)
     }
 
     fn response(&mut self, response: &Response) {
         if response.status == 401 {
             self.auth_required = true;
         }
-        let method = response.cseq().and_then(|cseq| self.awaiting.remove(&cseq));
+        let asked = response.cseq().and_then(|cseq| self.awaiting.remove(&cseq));
         if !response.is_success() {
             return;
         }
-        match method {
-            Some(Method::Describe) => {
+        match asked {
+            Some((Method::Describe, uri)) => {
                 let sdp = SessionDescription::parse(&String::from_utf8_lossy(&response.body));
                 self.tracks = Some(sdp.media.len());
+                let base = response
+                    .header("Content-Base")
+                    .or(response.header("Content-Location"))
+                    .unwrap_or(&uri);
+                let measured = sdp
+                    .media
+                    .iter()
+                    .find(|media| media.kind == MediaKind::Video)
+                    .or(sdp.media.first());
+                self.described = measured.map(|media| Described {
+                    control: resolve_control(base, media.control.as_deref().unwrap_or_default()),
+                    clock: Clock {
+                        rate: media.clock_rate,
+                        video: media.kind == MediaKind::Video,
+                    },
+                });
             }
-            Some(Method::Setup) => self.setups.extend(response.transport()),
+            Some((Method::Setup, uri)) => {
+                if let Some(transport) = response.transport() {
+                    self.setups.push(Setup { uri, transport });
+                }
+            }
             _ => {}
         }
     }
