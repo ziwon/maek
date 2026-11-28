@@ -22,7 +22,7 @@ Every command below runs from the repo root through `.claude/skills/verify-maek/
    - Headless or one-shot: `maekctl cli LABEL [--lines N] [--secs S] -- <maek args>`. It returns when maek has printed N lines or after S seconds (default 15). Ready means the first line arrived. Teardown is automatic.
    - TUI: `maekctl tui start -- <maek args>`, then `maekctl tui wait '<n> streams'`. The summary line ` maek  <n> streams …` means the TUI is drawing. Teardown: `maekctl tui keys q`, then `maekctl tui stop`.
 
-There is no server and no data dir. Inputs come from fixtures: `maekctl fixture rtp NAME -- --port P [...]` starts an RTP sender, and `maekctl fixture camera NAME -- --mode MODE` starts a fake RTSP camera on a free port, which `maekctl fixture port NAME` prints. Get free ports from `maekctl port`. Cameras and senders stand in for real devices at the network boundary, which is the only place maek meets the outside world. No real RTSP server is installed here.
+There is no server and no data dir. Inputs come from fixtures: `maekctl fixture rtp NAME -- --port P [...]` starts an RTP sender, and `maekctl fixture camera NAME -- --mode MODE` starts a fake RTSP camera on a free port, which `maekctl fixture port NAME` prints. Get free ports from `maekctl port`. Cameras and senders stand in for real devices at the network boundary, which is the only place maek meets the outside world. For a real RTSP server, `features/rtsp-session.md` runs mediamtx in docker, fed by ffmpeg.
 
 Never run `target/debug/maek` directly. With no arguments it reads `~/.config/maek/config.toml`, which holds the user's real camera passwords and makes maek connect to real cameras.
 
