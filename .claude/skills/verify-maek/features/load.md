@@ -61,29 +61,31 @@ Observed on 2026-11-29, 100 streams with 300-packet first frames, 30 s runs, bot
 | Build | Runs | Windows | Windows with loss | Windows reading `receiver dropped packets` | Kernel buffer drops | maek CPU, cores | Warning lines on stderr |
 |---|---|---|---|---|---|---|---|
 | main, `RECEIVE_BUFFER = 212_992` | 1 | 2300 | 20, largest 33.14 % (16 `down`, 3 `degraded`) | 0 | 1300 | 0.093 | 0 |
-| this change, request capped at 212992 | 3 | 6900 | 0 | 50 (9, 36, 5) | 3711 (707, 2372, 632) | 0.098 (0.098–0.098) | 1 in each run |
+| this change, request capped at 212992 | 3 | 6900 | 0 | 44 (6, 22, 16) | 3019 (660, 1451, 908) | 0.102 (0.099–0.102) | 1 in each run |
 
-The warning each run printed: `warning: the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304`. No line in any of the three outputs reports loss above 0, the first 5 s included. Most drops fall in those first seconds, when 100 senders start together: the outputs hold 46, 62 and 46 `receiver dropped packets` lines in all, against 9, 36 and 5 in the steady windows.
+The warning each run printed: `warning: the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304`. No line in any of the three outputs reports loss above 0, the first 5 s included. Most drops fall in those first seconds, when 100 senders start together: the outputs hold 34, 76 and 46 `receiver dropped packets` lines in all, against 6, 22 and 16 in the steady windows.
 
 - **What reading the drop count costs.** The kernel hands its drop count over only through `recvmsg`, which takes about 680 ns per 1412-byte datagram on this host against 156 ns for `recv` (a loop of 200000 reads in a scratch program, 3 rounds). Run `load_test.py --streams 400 --kind rtp --secs 30` five times on each of two release builds, alternating them, for example with a loop that calls the script with `--json` and `--bin` set in turn.
 
-Observed on 2026-11-29, 400 streams, 30 s runs, load average 3.6 to 8.7 from other work on the 24-core host, so the two builds alternate:
+Observed on 2026-11-29, 400 streams, 30 s runs, load average 3.6 to 6.6 from other work on the 24-core host, so the two builds alternate:
 
 | Build | Runs | Windows | Windows with loss | maek CPU, cores (median, range) |
 |---|---|---|---|---|
-| main | 5 | 46000 | 0 | 0.457 (0.450–0.464) |
-| this change | 5 | 46000 | 0 | 0.459 (0.449–0.470) |
+| main | 5 | 46000 | 0 | 0.460 (0.458–0.471) |
+| this change | 5 | 46000 | 0 | 0.496 (0.489–0.505) |
 
-No measurable difference. Every stream reported, every sender sent all 10500 packets, bitrate stayed between 3942 and 3965 kbps, and `udp_rcvbuf_errors` was 0.
+That is 0.036 cores more, 8 %, beyond the spread of either side. Every stream reported, every sender sent all 10500 packets, bitrate stayed between 3942 and 3965 kbps, and `udp_rcvbuf_errors` was 0. The cost is one more syscall a datagram. With one paced stream for 10 s, `strace -f -c -e trace=recvfrom,recvmsg` counted 7010 `recvfrom` on main, a read and a read that finds the queue empty for each packet, and 10510 with this change, which peeks at each header first, plus one `recvmsg` for the first datagram. 0.036 cores over 140000 packets a second is about 260 ns a peek, more than the 110 ns of a loop that peeks at one socket. At the 50 to 100 cameras of a site it comes to 0.005 to 0.009 cores.
 
-With frame bursts (`--sender-args "--fps 25 --iframe-every 25 --iframe-packets 300"`, 8 MiB buffers, 3 runs each, alternating):
+With frame bursts (`--sender-args "--fps 25 --iframe-every 25 --iframe-packets 300"`, 8 MiB buffers, 3 runs each, alternating, load average 3.0 to 5.1):
 
 | Build | Runs | Windows | Windows with loss | maek CPU, cores (median, range) |
 |---|---|---|---|---|
-| main | 3 | 27600 | 0 | 0.311 (0.310–0.311) |
-| this change | 3 | 27600 | 0 | 0.325 (0.322–0.327) |
+| main | 3 | 27600 | 0 | 0.312 (0.312–0.313) |
+| this change | 3 | 27600 | 0 | 0.335 (0.332–0.343) |
 
-That is 0.014 cores more, about 100 ns for each of the 140000 packets a second. A burst arrives faster than maek reads it, so maek reads it in a run, and each read in a run peeks at the header first, which costs about 110 ns on this host. At the 50 to 100 cameras of a site it comes to under 0.004 cores. Two designs measured on the way cost more, 2 runs on each side: `recvmsg` for every datagram took 0.600 cores against main's 0.462, and a peek at every header took 0.496. The change keeps the peek only where a drop can hide, so a stream that arrives a packet at a time reads with `recv` as main does. `strace -f -c -e trace=recvfrom,recvmsg` on maek with one paced stream and one with 100-packet first frames counted 14262 `recvfrom` (3758 of them finding the queue empty) and 2 `recvmsg`, the first datagram of each stream.
+That is 0.023 cores more, the same peek on each packet.
+
+Two other designs were measured on the way. `recvmsg` for every datagram took 0.600 cores against main's 0.462, 2 runs each. Skipping the peek for the first datagram after the queue had held a single one cost nothing measurable, 0.459 against main's 0.457 with 5 runs each, and 0.325 against 0.311 with bursts. That datagram cannot follow a drop only while a full buffer takes two datagrams and every drop comes from a full buffer, and host-wide UDP memory pressure can drop with the buffer nearly empty. A drop it missed would count as the stream's loss again, so maek peeks at every header.
 
 ## Gotchas
 
