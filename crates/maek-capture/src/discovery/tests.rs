@@ -1,9 +1,10 @@
+use etherparse::IgmpType;
+use etherparse::PacketBuilder;
 use etherparse::igmp::{GroupAddress, MembershipReportV2Type, MembershipReportV3Header};
-use etherparse::{IgmpType, IpHeaders, PacketBuilder, PacketBuilderStep};
 
 use super::*;
+use crate::testing::*;
 
-const START: Duration = Duration::from_secs(1_764_300_000);
 const VIDEO_SDP: &str = "v=0\r\no=- 0 0 IN IP4 10.0.0.20\r\ns=live\r\nt=0 0\r\na=control:*\r\n\
                          m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
 const VIDEO_AUDIO_SDP: &str = "v=0\r\ns=live\r\nt=0 0\r\n\
@@ -14,40 +15,6 @@ const VIDEO_AUDIO_SDP: &str = "v=0\r\ns=live\r\nt=0 0\r\n\
 const CHANGE_TO_EXCLUDE: u8 = 4;
 const CHANGE_TO_INCLUDE: u8 = 3;
 const MODE_IS_EXCLUDE: u8 = 2;
-
-fn addr(text: &str) -> SocketAddr {
-    text.parse().unwrap()
-}
-
-fn ip(text: &str) -> IpAddr {
-    text.parse().unwrap()
-}
-
-fn ip_step(from: IpAddr, to: IpAddr) -> PacketBuilderStep<IpHeaders> {
-    let link = PacketBuilder::ethernet2([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]);
-    match (from, to) {
-        (IpAddr::V4(from), IpAddr::V4(to)) => link.ipv4(from.octets(), to.octets(), 64),
-        (IpAddr::V6(from), IpAddr::V6(to)) => link.ipv6(from.octets(), to.octets(), 64),
-        _ => panic!("{from} and {to} are of different families"),
-    }
-}
-
-fn tcp_frame(from: SocketAddr, to: SocketAddr, seq: u32, syn: bool, payload: &[u8]) -> Vec<u8> {
-    let step = ip_step(from.ip(), to.ip()).tcp(from.port(), to.port(), seq, 64_000);
-    let step = if syn { step.syn() } else { step.ack(1) };
-    let mut frame = Vec::new();
-    step.write(&mut frame, payload).unwrap();
-    frame
-}
-
-fn udp_frame(from: SocketAddr, to: SocketAddr, payload: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::new();
-    ip_step(from.ip(), to.ip())
-        .udp(from.port(), to.port())
-        .write(&mut frame, payload)
-        .unwrap();
-    frame
-}
 
 fn igmp_frame(member: &str, igmp: IgmpType, payload: &[u8]) -> Vec<u8> {
     let member: Ipv4Addr = member.parse().unwrap();
@@ -88,35 +55,6 @@ fn igmp_v2(member: &str, group: &str) -> Vec<u8> {
     igmp_frame(member, IgmpType::MembershipReportV2(report), &[])
 }
 
-/// An RTP packet of `ssrc` with `payload` bytes after the 12-byte header.
-fn rtp(ssrc: u32, sequence: u16, payload: usize) -> Vec<u8> {
-    let mut packet = vec![0x80, 96];
-    packet.extend(sequence.to_be_bytes());
-    packet.extend((u32::from(sequence) * 3600).to_be_bytes());
-    packet.extend(ssrc.to_be_bytes());
-    packet.resize(12 + payload, 0xab);
-    packet
-}
-
-fn interleaved(channel: u8, packet: &[u8]) -> Vec<u8> {
-    let mut frame = vec![b'$', channel];
-    frame.extend((packet.len() as u16).to_be_bytes());
-    frame.extend(packet);
-    frame
-}
-
-fn request(line: &str, cseq: u32, headers: &str) -> Vec<u8> {
-    format!("{line} RTSP/1.0\r\nCSeq: {cseq}\r\n{headers}\r\n").into_bytes()
-}
-
-fn response(cseq: u32, status: &str, headers: &str, body: &str) -> Vec<u8> {
-    format!(
-        "RTSP/1.0 {status}\r\nCSeq: {cseq}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
-}
-
 /// Rounded `(packets/s, kbps)`.
 fn rounded(rate: Option<Rate>) -> Option<(u64, u64)> {
     rate.map(|rate| {
@@ -150,57 +88,6 @@ impl Feed {
             self.at += gap;
             self.discovery.push(self.at, &frame);
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Side {
-    Client,
-    Server,
-}
-
-/// Both directions of a TCP connection, tracking sequence numbers. The
-/// server's start near `u32::MAX`, so its bytes cross the wraparound.
-struct Connection {
-    client: SocketAddr,
-    server: SocketAddr,
-    next: [u32; 2],
-}
-
-impl Connection {
-    fn new(client: &str, server: &str) -> Self {
-        Self {
-            client: addr(client),
-            server: addr(server),
-            next: [1_000, u32::MAX - 60],
-        }
-    }
-
-    fn handshake(&mut self) -> Vec<Vec<u8>> {
-        let frames = vec![
-            tcp_frame(self.client, self.server, self.next[0], true, b""),
-            tcp_frame(self.server, self.client, self.next[1], true, b""),
-        ];
-        self.next = self.next.map(|seq| seq.wrapping_add(1));
-        frames
-    }
-
-    /// The segments that carry `bytes` from `side`, cut before each offset
-    /// in `cuts`, in sending order.
-    fn send(&mut self, side: Side, bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
-        let (from, to) = match side {
-            Side::Client => (self.client, self.server),
-            Side::Server => (self.server, self.client),
-        };
-        let next = &mut self.next[side as usize];
-        let mut frames = Vec::new();
-        let mut start = 0;
-        for end in cuts.iter().copied().chain([bytes.len()]) {
-            frames.push(tcp_frame(from, to, *next, false, &bytes[start..end]));
-            *next = next.wrapping_add((end - start) as u32);
-            start = end;
-        }
-        frames
     }
 }
 

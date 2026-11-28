@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use pcap::{Capture, Linktype, PacketHeader};
 use thiserror::Error;
 
-use crate::discovery::{Discovery, Link};
+use crate::discovery::Discovery;
 use crate::report::{Source, render};
+use crate::wire::Link;
 
 /// How long an interface is captured when no limit is given.
 const DEFAULT_LISTEN: Duration = Duration::from_secs(30);

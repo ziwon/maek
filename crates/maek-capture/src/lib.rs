@@ -14,10 +14,14 @@ mod report;
 mod rtp;
 mod rtsp;
 mod tcp;
+#[cfg(test)]
+mod testing;
+mod wire;
 
 pub use discovery::{
-    Carrier, Discovery, Findings, Group, Link, MulticastStream, Rate, RtpFlow, RtspStream,
+    Carrier, Discovery, Findings, Group, MulticastStream, Rate, RtpFlow, RtspStream,
 };
 #[cfg(feature = "pcap")]
 pub use read::{CaptureError, report};
 pub use report::{Source, render};
+pub use wire::Link;

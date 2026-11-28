@@ -4,23 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use etherparse::IgmpSlice;
 use etherparse::igmp::ReportGroupRecordType;
-use etherparse::{IgmpSlice, NetSlice, SlicedPacket, TransportSlice};
 
-use crate::rtp::{Flow, Traffic};
-use crate::rtsp::{Connections, Segment};
-
-/// How each frame of a capture begins, from the capture's link type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Link {
-    Ethernet,
-    /// Linux "cooked" frames, as from the `any` interface.
-    LinuxSll,
-    /// Each frame is an IPv4 or IPv6 packet.
-    RawIp,
-    /// BSD loopback: a 4-byte address family, then the IP packet.
-    Loopback,
-}
+use crate::rtp::{self, Flow, Traffic};
+use crate::wire::{Event, Link, Wire};
 
 /// Accumulates what a capture's frames show: RTSP sessions, RTP flows over
 /// UDP, and multicast group joins.
@@ -29,12 +17,13 @@ pub enum Link {
 /// the only clock it uses.
 #[derive(Debug)]
 pub struct Discovery {
-    link: Link,
+    wire: Wire,
     frames: u64,
     /// The earliest and latest frame times.
     span: Option<(Duration, Duration)>,
-    tcp: Connections,
     udp: HashMap<(SocketAddr, SocketAddr), Flow>,
+    /// The RTP each session's server interleaved, by session index.
+    interleaved: HashMap<usize, Traffic>,
     joins: BTreeMap<Ipv4Addr, BTreeSet<IpAddr>>,
 }
 
@@ -121,11 +110,11 @@ pub struct Rate {
 impl Discovery {
     pub fn new(link: Link) -> Self {
         Self {
-            link,
+            wire: Wire::new(link),
             frames: 0,
             span: None,
-            tcp: Connections::default(),
             udp: HashMap::new(),
+            interleaved: HashMap::new(),
             joins: BTreeMap::new(),
         }
     }
@@ -138,76 +127,28 @@ impl Discovery {
             Some((first, last)) => (first.min(at), last.max(at)),
             None => (at, at),
         });
-
-        let sliced = match self.link {
-            Link::Ethernet => SlicedPacket::from_ethernet(frame),
-            Link::LinuxSll => SlicedPacket::from_linux_sll(frame),
-            Link::RawIp => SlicedPacket::from_ip(frame),
-            Link::Loopback => match frame.get(4..) {
-                Some(packet) => SlicedPacket::from_ip(packet),
-                None => return,
-            },
-        };
-        let Ok(packet) = sliced else {
-            return;
-        };
-        let (source, destination): (IpAddr, IpAddr) = match &packet.net {
-            Some(NetSlice::Ipv4(ip)) => (
-                ip.header().source_addr().into(),
-                ip.header().destination_addr().into(),
-            ),
-            Some(NetSlice::Ipv6(ip)) => (
-                ip.header().source_addr().into(),
-                ip.header().destination_addr().into(),
-            ),
-            _ => return,
-        };
-        match &packet.transport {
-            Some(TransportSlice::Tcp(tcp)) => self.tcp.segment(
-                at,
-                SocketAddr::new(source, tcp.source_port()),
-                SocketAddr::new(destination, tcp.destination_port()),
-                Segment {
-                    seq: tcp.sequence_number(),
-                    syn: tcp.syn(),
-                    payload: tcp.payload(),
-                },
-            ),
-            Some(TransportSlice::Udp(udp)) => self
-                .udp
-                .entry((
-                    SocketAddr::new(source, udp.source_port()),
-                    SocketAddr::new(destination, udp.destination_port()),
-                ))
-                .or_default()
-                .packet(at, udp.payload()),
-            Some(TransportSlice::Igmp(igmp)) => self.igmp(source, igmp),
-            _ => {}
-        }
-    }
-
-    /// Records the groups an IGMPv2 or IGMPv3 membership report joins.
-    fn igmp(&mut self, member: IpAddr, igmp: &IgmpSlice) {
-        let groups: Vec<Ipv4Addr> = match igmp {
-            IgmpSlice::MembershipReportV2(report) => vec![report.group_address().octets.into()],
-            IgmpSlice::MembershipReportV3(report) => report
-                .group_records()
-                .map_while(Result::ok)
-                .filter(|record| joins(record.record_type(), record.num_of_sources()))
-                .map(|record| record.multicast_address().into())
-                .collect(),
-            _ => return,
-        };
-        // 224.0.0.0/24 is link-local control traffic, never a stream.
-        for group in groups
-            .into_iter()
-            .filter(|group| group.is_multicast() && group.octets()[..3] != [224, 0, 0])
-        {
-            let members = self.joins.entry(group).or_default();
-            if !member.is_unspecified() {
-                members.insert(member);
+        let Self {
+            wire,
+            udp,
+            interleaved,
+            joins,
+            ..
+        } = self;
+        wire.push(frame, &mut |event| match event {
+            Event::Udp { from, to, payload } => {
+                udp.entry((from, to)).or_default().packet(at, payload);
             }
-        }
+            Event::Interleaved {
+                session, payload, ..
+            } if rtp::is_media(payload) => match interleaved.get_mut(&session) {
+                Some(traffic) => traffic.add(at, payload.len()),
+                None => {
+                    interleaved.insert(session, Traffic::new(at, payload.len()));
+                }
+            },
+            Event::Igmp { member, report } => igmp(joins, member, report),
+            _ => {}
+        });
     }
 
     pub fn findings(&self) -> Findings {
@@ -218,16 +159,15 @@ impl Discovery {
             .collect();
 
         let mut rtsp: BTreeMap<String, RtspStream> = BTreeMap::new();
-        for session in &self.tcp.sessions {
+        for (index, session) in self.wire.sessions().iter().enumerate() {
             let Some(url) = session.url() else {
                 continue;
             };
-            let mut media = session.media;
+            let mut media = self.interleaved.get(&index).copied();
+            let destinations: Vec<SocketAddr> = session.udp_destinations().collect();
             let set_up: Vec<_> = flows
                 .keys()
-                .filter(|(from, to)| {
-                    from.ip() == session.server.ip() && session.udp_destinations.contains(to)
-                })
+                .filter(|(from, to)| from.ip() == session.server.ip() && destinations.contains(to))
                 .copied()
                 .collect();
             for key in set_up {
@@ -252,7 +192,7 @@ impl Discovery {
             });
             stream.clients.insert(session.client.ip());
             stream.auth_required |= session.auth_required;
-            stream.carrier = stream.carrier.or(session.carrier);
+            stream.carrier = stream.carrier.or(session.carrier());
             stream.tracks = stream.tracks.or(session.tracks);
             if rate.is_some_and(|rate| stream.media.is_none_or(|best| rate.kbps > best.kbps)) {
                 stream.media = rate;
@@ -319,10 +259,34 @@ impl Discovery {
     }
 }
 
+/// Records the groups an IGMPv2 or IGMPv3 membership report joins.
+fn igmp(joins: &mut BTreeMap<Ipv4Addr, BTreeSet<IpAddr>>, member: IpAddr, report: &IgmpSlice) {
+    let groups: Vec<Ipv4Addr> = match report {
+        IgmpSlice::MembershipReportV2(report) => vec![report.group_address().octets.into()],
+        IgmpSlice::MembershipReportV3(report) => report
+            .group_records()
+            .map_while(Result::ok)
+            .filter(|record| joined(record.record_type(), record.num_of_sources()))
+            .map(|record| record.multicast_address().into())
+            .collect(),
+        _ => return,
+    };
+    // 224.0.0.0/24 is link-local control traffic, never a stream.
+    for group in groups
+        .into_iter()
+        .filter(|group| group.is_multicast() && group.octets()[..3] != [224, 0, 0])
+    {
+        let members = joins.entry(group).or_default();
+        if !member.is_unspecified() {
+            members.insert(member);
+        }
+    }
+}
+
 /// Whether an IGMPv3 group record (RFC 3376 §4.2.12) leaves the host a
 /// member: an EXCLUDE mode, or an INCLUDE mode or new sources with at least
 /// one source.
-fn joins(record_type: ReportGroupRecordType, sources: u16) -> bool {
+fn joined(record_type: ReportGroupRecordType, sources: u16) -> bool {
     match record_type {
         ReportGroupRecordType::MODE_IS_EXCLUDE | ReportGroupRecordType::CHANGE_TO_EXCLUDE_MODE => {
             true

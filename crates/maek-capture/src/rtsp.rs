@@ -2,15 +2,16 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::time::Duration;
 
-use maek_proto::rtsp::{Decoder, Frame, Method, ReceivedRequest, RequestDecoder, Response};
+use maek_proto::rtsp::{
+    Decoder, Frame, Method, ReceivedRequest, RequestDecoder, Response, Transport,
+};
 use maek_proto::sdp::SessionDescription;
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::discovery::Carrier;
-use crate::rtp::{self, Traffic};
 use crate::tcp::Stream;
+use crate::wire::Event;
 
 /// One TCP segment, as far as RTSP needs it.
 pub(crate) struct Segment<'a> {
@@ -68,10 +69,10 @@ impl Role {
 impl Connections {
     pub(crate) fn segment(
         &mut self,
-        at: Duration,
         from: SocketAddr,
         to: SocketAddr,
         segment: Segment,
+        sink: &mut impl FnMut(Event),
     ) {
         let key = (from, to);
         let mut seq = segment.seq;
@@ -134,7 +135,7 @@ impl Connections {
             }
             _ => bytes,
         };
-        self.deliver(at, key, &bytes);
+        self.deliver(key, &bytes, sink);
     }
 
     /// Starts a session for a client found sending requests from `client`
@@ -158,7 +159,12 @@ impl Connections {
         }
     }
 
-    fn deliver(&mut self, at: Duration, key: (SocketAddr, SocketAddr), bytes: &[u8]) {
+    fn deliver(
+        &mut self,
+        key: (SocketAddr, SocketAddr),
+        bytes: &[u8],
+        sink: &mut impl FnMut(Event),
+    ) {
         let Some(half) = self.halves.get_mut(&key) else {
             return;
         };
@@ -169,7 +175,7 @@ impl Connections {
                 let session = &mut self.sessions[*index];
                 loop {
                     match decoder.next_request() {
-                        Ok(Some(request)) => session.request(request),
+                        Ok(Some(request)) => session.request(&request),
                         Ok(None) => break false,
                         Err(_) => break true,
                     }
@@ -182,7 +188,10 @@ impl Connections {
                     match decoder.next_frame() {
                         Ok(Some(Frame::Response(response))) => session.response(&response),
                         Ok(Some(Frame::Interleaved { payload, .. })) => {
-                            session.interleaved(at, &payload);
+                            sink(Event::Interleaved {
+                                session: *index,
+                                payload: &payload,
+                            });
                         }
                         Ok(None) => break false,
                         Err(_) => break true,
@@ -246,11 +255,8 @@ pub(crate) struct Session {
     awaiting: HashMap<u32, Method>,
     pub(crate) auth_required: bool,
     pub(crate) tracks: Option<usize>,
-    pub(crate) carrier: Option<Carrier>,
-    /// Where SETUP replies said RTP over UDP would go.
-    pub(crate) udp_destinations: Vec<SocketAddr>,
-    /// RTP interleaved on the connection.
-    pub(crate) media: Option<Traffic>,
+    /// Each successful SETUP reply's transport, in order.
+    setups: Vec<Transport>,
 }
 
 impl Session {
@@ -262,9 +268,7 @@ impl Session {
             awaiting: HashMap::new(),
             auth_required: false,
             tracks: None,
-            carrier: None,
-            udp_destinations: Vec::new(),
-            media: None,
+            setups: Vec::new(),
         }
     }
 
@@ -273,7 +277,28 @@ impl Session {
         self.url.as_ref().map(|(_, url)| url.as_str())
     }
 
-    fn request(&mut self, request: ReceivedRequest) {
+    /// How the first SETUP reply said RTP would travel.
+    pub(crate) fn carrier(&self) -> Option<Carrier> {
+        self.setups.iter().find_map(|transport| {
+            if transport.interleaved.is_some() {
+                Some(Carrier::Tcp)
+            } else if transport.client_port.is_some() || transport.server_port.is_some() {
+                Some(Carrier::Udp)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Where SETUP replies said RTP over UDP would go.
+    pub(crate) fn udp_destinations(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.setups.iter().filter_map(|transport| {
+            let (rtp, _) = transport.client_port?;
+            Some(SocketAddr::new(self.client.ip(), rtp))
+        })
+    }
+
+    fn request(&mut self, request: &ReceivedRequest) {
         if let Some(cseq) = request.cseq() {
             self.awaiting.insert(cseq, request.method);
         }
@@ -304,34 +329,8 @@ impl Session {
                 let sdp = SessionDescription::parse(&String::from_utf8_lossy(&response.body));
                 self.tracks = Some(sdp.media.len());
             }
-            Some(Method::Setup) => {
-                let Some(transport) = response.transport() else {
-                    return;
-                };
-                let carrier = if transport.interleaved.is_some() {
-                    Some(Carrier::Tcp)
-                } else if transport.client_port.is_some() || transport.server_port.is_some() {
-                    Some(Carrier::Udp)
-                } else {
-                    None
-                };
-                self.carrier = self.carrier.or(carrier);
-                if let Some((rtp, _)) = transport.client_port {
-                    self.udp_destinations
-                        .push(SocketAddr::new(self.client.ip(), rtp));
-                }
-            }
+            Some(Method::Setup) => self.setups.extend(response.transport()),
             _ => {}
-        }
-    }
-
-    fn interleaved(&mut self, at: Duration, payload: &[u8]) {
-        if !rtp::is_media(payload) {
-            return;
-        }
-        match &mut self.media {
-            Some(media) => media.add(at, payload.len()),
-            None => self.media = Some(Traffic::new(at, payload.len())),
         }
     }
 }
