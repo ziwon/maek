@@ -21,11 +21,14 @@ usage() {
 usage: maekctl <command> [args]
 
   new                                 create a run, make it current, print its id and paths
-  build                               cargo build -p maek with a Rust >= 1.85 toolchain
+  build [--features F]                cargo build -p maek with a Rust >= 1.85 toolchain; --features
+                                      capture builds `maek sense`, which links libpcap
   doctor                              read-only health check of toolchain, binary and run
   port                                print a 127.0.0.1 port that is free for both TCP and UDP
   config NAME                         write stdin to scratch/NAME.toml (mode 600), print its path;
                                       NAME=default writes the file maek reads with no arguments
+  pcap NAME [--noise-only]            write scripts/make_pcap.py's capture to scratch/NAME.pcap,
+                                      copy it to evidence, print its path
   cli LABEL [--lines N] [--secs S] -- MAEK_ARGS...
                                       run `maek MAEK_ARGS` isolated; keep the first N stdout lines
                                       (default all) and stop it after S seconds (default 15);
@@ -98,12 +101,19 @@ find_cargo() {
 }
 
 cmd_build() {
-  local cargo
+  local cargo features=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --features) features=(--features "$2"); shift 2 ;;
+      *) die "build: unknown option $1" ;;
+    esac
+  done
   cargo="$(find_cargo)" || die "no cargo >= 1.85 found (edition 2024); install via rustup"
-  (cd "$ROOT" && "$cargo" build -p maek)
+  (cd "$ROOT" && "$cargo" build -p maek "${features[@]}")
   "$BIN" --version
-  echo "binary: $BIN"
-  echo "sha256: $(sha256sum "$BIN" | awk '{print $1}')"
+  echo "binary:   $BIN"
+  echo "features: ${features[1]:-none}"
+  echo "sha256:   $(sha256sum "$BIN" | awk '{print $1}')"
 }
 
 newest_source() {
@@ -177,6 +187,15 @@ cmd_config() {
   fi
   (umask 077; cat >"$path")
   cp "$path" "$EV/config-$name.toml"
+  echo "$path"
+}
+
+cmd_pcap() {
+  load_run
+  local name="${1:?usage: maekctl pcap NAME [--noise-only]}"; shift
+  local path="$SCR/$name.pcap"
+  python3 -I "$SCRIPTS/make_pcap.py" "$@" "$path" >&2
+  cp "$path" "$EV/$name.pcap"
   echo "$path"
 }
 
@@ -408,6 +427,7 @@ main() {
     doctor) cmd_doctor "$@" ;;
     port) cmd_port "$@" ;;
     config) cmd_config "$@" ;;
+    pcap) cmd_pcap "$@" ;;
     cli) cmd_cli "$@" ;;
     tui) cmd_tui "$@" ;;
     fixture) cmd_fixture "$@" ;;

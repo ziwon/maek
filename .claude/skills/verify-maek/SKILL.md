@@ -1,6 +1,6 @@
 ---
 name: verify-maek
-description: Drive the real maek binary (the RTSP/RTP stream monitor's TUI and --headless CLI) the way a user does, and capture proof. It builds with the right toolchain, isolates the user's camera config, starts fake RTSP cameras and RTP senders, runs the TUI in a private tmux server, and records evidence. Use when verifying any change to maek's CLI, TUI, config file, health classification, or the rtsp:// and rtp:// collectors, or when asked to run, demo, or screenshot maek.
+description: Drive the real maek binary (the RTSP/RTP stream monitor's TUI and --headless CLI) the way a user does, and capture proof. It builds with the right toolchain, isolates the user's camera config, starts fake RTSP cameras and RTP senders, runs the TUI in a private tmux server, and records evidence. Use when verifying any change to maek's CLI, TUI, config file, health classification, the rtsp:// and rtp:// collectors, or `maek sense`, or when asked to run, demo, or screenshot maek.
 ---
 
 # Verify maek
@@ -10,14 +10,14 @@ maek is a terminal `top` for RTSP/RTP streams. Users touch it through one binary
 - **TUI** (default): a full-screen table rendered with ratatui. Primary surface.
 - **Headless** (`--headless`): one plain line per observation, `<name> <health> <detail>`.
 
-Its inputs are URLs (`rtsp://`, `rtp://`), a TOML config file, and `--demo` (simulated streams, no network). The library crates (`maek-proto`, `maek-core`) have no user surface. `cargo test --workspace` covers them, not this skill.
+Its inputs are URLs (`rtsp://`, `rtp://`), a TOML config file, and `--demo` (simulated streams, no network). The library crates (`maek-proto`, `maek-core`, `maek-capture`) have no user surface. `cargo test --workspace` covers them, not this skill.
 
 Every command below runs from the repo root through `.claude/skills/verify-maek/scripts/maekctl`, called `maekctl` here and in `features/`. Shell state may not persist between tool calls, so write the full path each time, or put `M=.claude/skills/verify-maek/scripts/maekctl;` at the start of each command line.
 
 ## Launch
 
 1. `maekctl new` creates `target/verify/<run-id>/` with `scratch/` and `evidence/`, and makes it the current run. A second run in the same checkout at the same time must set `MAEK_RUN=<run-id>` on every command.
-2. `maekctl build` runs `cargo build -p maek` with a cargo of version 1.85 or later. It prefers `~/.cargo/bin/cargo`, because `/usr/bin/cargo` is 1.75 and cannot build edition 2024. It prints the version and the binary's sha256. A no-op rebuild takes under a second.
+2. `maekctl build` runs `cargo build -p maek` with a cargo of version 1.85 or later. It prefers `~/.cargo/bin/cargo`, because `/usr/bin/cargo` is 1.75 and cannot build edition 2024. It prints the version, the features built, and the binary's sha256. A no-op rebuild takes under a second. `maekctl build --features capture` builds `maek sense`, which links libpcap. Both builds write the same binary, so the last one wins (`features/sense.md`).
 3. Start maek in one of two ways, both isolated (`HOME` and the `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` dirs point into `scratch/`):
    - Headless or one-shot: `maekctl cli LABEL [--lines N] [--secs S] -- <maek args>`. It returns when maek has printed N lines or after S seconds (default 15). Ready means the first line arrived. Teardown is automatic.
    - TUI: `maekctl tui start -- <maek args>`, then `maekctl tui wait '<n> streams'`. The summary line ` maek  <n> streams …` means the TUI is drawing. Teardown: `maekctl tui keys q`, then `maekctl tui stop`.
@@ -36,6 +36,7 @@ Never run `target/debug/maek` directly. With no arguments it reads `~/.config/ma
 - **One-shot errors:** the same `cli` command. Startup errors print `Error: …` on stderr with exit 1.
 - **TUI:** `maekctl tui start [--size WxH] -- <args>`, `maekctl tui wait REGEX [SECS]`, `maekctl tui keys j|k|Down|Up|q|Escape|C-c`, `maekctl tui capture LABEL`, `maekctl tui selected LABEL`, `maekctl tui status`. Captures include the pane's scrollback, so an `Error:` that maek printed before exiting at startup shows up. Stable handles are the summary line (`<n> streams`, `<k> ● healthy`, `<k> ▲ degraded`, `<k> ◌ unmeasured`, `<k> ✖ down`, `<k> ? unknown`), the header `STATE  NAME  BITRATE  LOSS  JITTER  FPS  TREND  INFO`, stream names in the NAME column, and the help line ` q quit   ↑/↓ select`. The selected row is reverse video, which only the `.ansi` capture shows. `maekctl tui selected LABEL` prints its line number and text.
 - **Config:** `maekctl config NAME <<'EOF' … EOF` writes `scratch/NAME.toml` with mode 600 and prints its absolute path for `-c`. `maekctl config default` writes the file maek reads when given no arguments.
+- **Captures:** `maekctl pcap NAME [--noise-only]` writes `scripts/make_pcap.py`'s synthetic capture to `scratch/NAME.pcap`, copies it to `evidence/NAME.pcap`, and prints its absolute path for `maek sense --read`.
 
 `features/README.md` indexes the feature map. Each feature file holds the exact recipes and expected output.
 
@@ -46,7 +47,7 @@ Everything lands in `target/verify/<run-id>/evidence/`:
 - `LABEL.cmd`, `LABEL.stdout`, `LABEL.stderr`, `LABEL.exit` for each `cli` run. Exit `0` means `--lines` was reached, `124` means `--secs` stopped a still-running maek (normal for live monitoring), and `1` means maek failed.
 - `LABEL.txt`, `LABEL.ansi`, `LABEL.status` for each TUI capture, plus `tui.cmd`.
 - `fixture-NAME.cmd` and `fixture-NAME.log` for each fixture. A camera also writes `fixture-NAME.requests.jsonl`, one line per RTSP request maek sent: method, URI, transport, whether its Digest auth verified, and the status the camera answered. The raw `Authorization` header is never logged.
-- `config-NAME.toml`, a copy of each config written.
+- `config-NAME.toml`, a copy of each config written, and `NAME.pcap`, a copy of each capture.
 
 Proof standards:
 
@@ -67,3 +68,4 @@ All of them live in `scripts/`. All are executable, and `maekctl` is the only en
 - `scripts/maekctl` (bash): the commands above. `maekctl --help` lists them.
 - `scripts/rtp_send.py` (stdlib Python, started through `maekctl fixture rtp NAME -- …`): `--port P` (required), `--host` (unicast or multicast group, default 127.0.0.1), `--rate` packets/s (200), `--payload` bytes (1000), `--drop-every N`, `--duration S` (0 = until stopped), `--pt`, `--ssrc`.
 - `scripts/fake_camera.py` (stdlib Python, started through `maekctl fixture camera NAME -- …`): `--mode open|auth|reject|not-found|not-rtsp|no-media|setup-refused|silent`, `--rate` (200), `--payload` (1000), `--frame-every` (8, so fps = rate / 8 = 25), `--drop-every N`, `--session-timeout`. In `auth` mode the account is `admin` / `secret`. The camera's SDP lists audio before video, and it serves `rtsp://127.0.0.1:<port>/<any path>`.
+- `scripts/make_pcap.py` (stdlib Python, run through `maekctl pcap NAME`): writes a deterministic classic pcap of camera-network traffic, the scenarios listed in its docstring, or with `--noise-only` only traffic that holds no stream.
