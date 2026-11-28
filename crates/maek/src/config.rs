@@ -240,25 +240,50 @@ mod tests {
             shown,
             "line 2, column 38: unexpected key or value, expected newline, `#`"
         );
+
+        // A quote inside backticks is toml's text, not a value.
+        let shown = load_error("unclosed", "[[streams]]\nurl = \"rtsp://cam/live");
+        assert_eq!(
+            shown,
+            "line 2, column 23: invalid basic string, expected `\"`"
+        );
     }
 
     #[test]
-    fn type_errors_hide_the_password() {
-        for (name, text, expected) in [
+    fn type_errors_hide_the_value() {
+        let cases = [
             (
                 "interval",
                 "interval = \"rtsp://admin:secret@cam/live\"\n",
-                "line 1, column 12: invalid type: string \"rtsp://cam/live\", expected f64",
+                "line 1, column 12: invalid type: string \"…\", expected f64",
             ),
             (
                 "streams",
                 "streams = \"rtsp://admin:secret@cam/live\"\n",
-                "line 1, column 11: invalid type: string \"rtsp://cam/live\", \
-                 expected a sequence",
+                "line 1, column 11: invalid type: string \"…\", expected a sequence",
             ),
-        ] {
-            assert_eq!(load_error(name, text), expected);
-        }
+            (
+                "no-scheme",
+                "interval = \"admin:secret@cam\"\n",
+                "line 1, column 12: invalid type: string \"…\", expected f64",
+            ),
+            (
+                "escaped-quote",
+                "interval = \"admin:se\\\"cret@cam\"\n",
+                "line 1, column 12: invalid type: string \"…\", expected f64",
+            ),
+            (
+                "space",
+                "interval = \"admin:se cret@cam\"\n",
+                "line 1, column 12: invalid type: string \"…\", expected f64",
+            ),
+        ];
+        let shown: Vec<_> = cases
+            .iter()
+            .map(|(name, text, _)| load_error(name, text))
+            .collect();
+        let expected: Vec<_> = cases.iter().map(|(.., expected)| *expected).collect();
+        assert_eq!(shown, expected);
     }
 
     #[test]
