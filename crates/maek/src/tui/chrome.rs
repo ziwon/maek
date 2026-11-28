@@ -1,14 +1,19 @@
-//! What every view shares: the summary, tab and help lines, and how health
-//! and measurements are written.
+//! What every view shares: the header, rule, tab and help lines, and how
+//! health, times and measurements are written.
 
 use std::time::SystemTime;
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use maek_core::health::Health;
 use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
+use super::theme::Theme;
 use super::{VIEWS, View};
 use crate::notify::Delivery;
 
@@ -42,58 +47,130 @@ pub fn color(health: Health) -> Color {
     }
 }
 
-pub fn summary(monitor: &Monitor) -> Line<'static> {
+/// The first line of every view: how many streams are in each health, and at
+/// the right the sum of their current bitrates and the time. When the counts
+/// need the room, the sum goes first, then the time.
+pub fn header(
+    monitor: &Monitor,
+    now: SystemTime,
+    zone: &TimeZone,
+    theme: Theme,
+    width: u16,
+) -> Line<'static> {
     let streams = monitor.streams();
-    let mut spans = vec![
-        Span::styled(" maek ", Style::new().add_modifier(Modifier::BOLD)),
-        Span::raw(format!(" {} streams", streams.len())),
+    let mut left = vec![
+        Span::styled(" maek", theme.strong()),
+        Span::raw(format!("   {} streams", streams.len())),
     ];
-    for health in HEALTH_ORDER {
+    let counts = HEALTH_ORDER.into_iter().filter_map(|health| {
         let count = streams.iter().filter(|s| s.health == health).count();
-        if count > 0 {
-            spans.push(Span::styled(
-                format!("   {count} {}", label(health)),
-                Style::new().fg(color(health)),
-            ));
-        }
+        (count > 0).then_some((count, health))
+    });
+    for (index, (count, health)) in counts.enumerate() {
+        left.push(match index {
+            0 => Span::raw("   "),
+            _ => Span::styled(" · ", theme.dim()),
+        });
+        let count = format!("{count} {}", crate::health_name(health));
+        left.push(Span::styled(count, theme.health(health)));
     }
-    Line::from(spans)
+    let mut right: Vec<String> = total_bitrate(streams)
+        .into_iter()
+        .chain([clock(now, zone, local_date(now, zone)) + zone_label(zone)])
+        .collect();
+    let mut line = Line::from(left);
+    while !right.is_empty() {
+        let text = right.join("    ");
+        let gap = usize::from(width).checked_sub(line.width() + text.width() + 1);
+        if let Some(gap) = gap.filter(|&gap| gap >= 3) {
+            line.push_span(" ".repeat(gap));
+            line.push_span(Span::styled(text, theme.dim()));
+            break;
+        }
+        right.remove(0);
+    }
+    line
 }
 
-/// The active tab is drawn in color, not reverse video, which marks only the
-/// selected row.
-pub fn tabs(active: View) -> Line<'static> {
+/// The sum of the bitrates the streams measure now, if any does.
+fn total_bitrate(streams: &[StreamState]) -> Option<String> {
+    let current = streams.iter().filter_map(|stream| BITRATE.latest(stream));
+    let kbps = current.reduce(|sum, kbps| sum + kbps)?;
+    Some(if kbps < 1000.0 {
+        format!("{kbps:.0} kbps")
+    } else {
+        format!("{:.1} Mbps", kbps / 1000.0)
+    })
+}
+
+/// A thin line across the view, one cell in from each edge.
+pub fn rule(theme: Theme, width: u16) -> Line<'static> {
+    let line = "─".repeat(usize::from(width.saturating_sub(2)));
+    Line::styled(format!(" {line}"), theme.dim())
+}
+
+/// The views, with the active one bold and underlined.
+pub fn tabs(active: View, theme: Theme) -> Line<'static> {
     let mut spans = Vec::new();
-    for (index, view) in VIEWS.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::raw(" "));
-        }
+    for view in VIEWS {
+        spans.push(Span::raw(if view == VIEWS[0] { " " } else { "   " }));
         let style = if view == active {
-            Style::new()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
+            theme.active()
         } else {
-            Style::new()
+            theme.dim()
         };
-        spans.push(Span::styled(
-            format!(" {} {} ", index + 1, view.title()),
-            style,
-        ));
+        spans.push(Span::styled(view.title(), style));
     }
     Line::from(spans)
 }
 
-pub fn help(view: View) -> Line<'static> {
-    let keys = match view {
-        View::Streams => {
-            "q quit   ↑/↓ select   enter detail   s sort   a add   d remove   p pause   tab/1-4 view"
-        }
-        View::Detail => "q quit   ↑/↓ stream   esc back   tab/1-4 view",
-        View::Events => "q quit   ↑/↓ scroll   esc back   tab/1-4 view",
-        View::History => "q quit   ↑/↓ select   esc back   tab/1-4 view",
+/// The keys of `view`, each one at normal weight before its dim label. Keys
+/// that would not fit in `width` are left out whole.
+pub fn help(view: View, theme: Theme, width: u16) -> Line<'static> {
+    let keys: &[(&str, &str)] = match view {
+        View::Streams => &[
+            ("q", "quit"),
+            ("↑↓", "select"),
+            ("enter", "detail"),
+            ("s", "sort"),
+            ("a", "add"),
+            ("d", "remove"),
+            ("p", "pause"),
+            ("tab/1-4", "view"),
+        ],
+        View::Detail => &[
+            ("q", "quit"),
+            ("↑↓", "stream"),
+            ("esc", "back"),
+            ("tab/1-4", "view"),
+        ],
+        View::Events => &[
+            ("q", "quit"),
+            ("↑↓", "scroll"),
+            ("esc", "back"),
+            ("tab/1-4", "view"),
+        ],
+        View::History => &[
+            ("q", "quit"),
+            ("↑↓", "select"),
+            ("esc", "back"),
+            ("tab/1-4", "view"),
+        ],
     };
-    Line::styled(format!(" {keys}"), Style::new().fg(Color::DarkGray))
+    let mut line = Line::raw(" ");
+    for (index, (key, label)) in keys.iter().enumerate() {
+        let key = if index == 0 {
+            format!("{key} ")
+        } else {
+            format!("   {key} ")
+        };
+        if line.width() + key.width() + label.width() >= usize::from(width) {
+            break;
+        }
+        line.push_span(key);
+        line.push_span(Span::styled(*label, theme.dim()));
+    }
+    line
 }
 
 /// What has gone wrong out of sight: why history or a capture stopped, why
@@ -107,10 +184,10 @@ pub struct Trouble {
     pub webhooks: Vec<Delivery>,
 }
 
-/// One red line per trouble: history that stopped, a capture that stopped, a
+/// One line per trouble: history that stopped, a capture that stopped, a
 /// receive buffer smaller than maek asks for, then each webhook whose newest
 /// alert failed. None when all is well.
-pub fn notices(trouble: &Trouble) -> Vec<Line<'static>> {
+pub fn notices(trouble: &Trouble, theme: Theme) -> Vec<Line<'static>> {
     let alerts = trouble.webhooks.iter().filter_map(|delivery| {
         let reason = delivery.last_error.as_ref()?;
         Some(format!(
@@ -125,14 +202,13 @@ pub fn notices(trouble: &Trouble) -> Vec<Line<'static>> {
         .chain(&trouble.buffer)
         .cloned()
         .chain(alerts)
-        .map(|text| Line::styled(format!(" {text}"), Style::new().fg(Color::Red)))
+        .map(|text| Line::styled(format!(" {text}"), theme.error()))
         .collect()
 }
 
 /// Context for the current view, at the right end of the tab line.
-pub fn note(text: String) -> Line<'static> {
-    let text = Span::styled(format!("{text} "), Style::new().fg(Color::DarkGray));
-    Line::from(text).right_aligned()
+pub fn note(text: String, theme: Theme) -> Line<'static> {
+    Line::from(Span::styled(format!("{text} "), theme.dim())).right_aligned()
 }
 
 /// How long a stream has held its health: `12s`, `3m`, `2h05m`, `4d03h`.
@@ -141,6 +217,30 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
         return "—".into();
     };
     crate::short_duration(now.duration_since(since).unwrap_or_default())
+}
+
+pub fn local_date(at: SystemTime, zone: &TimeZone) -> Option<Date> {
+    let stamp = Timestamp::try_from(at).ok()?;
+    Some(stamp.to_zoned_datetime(zone.clone()).date())
+}
+
+/// `HH:MM:SS`, with the date in front when `at` is not on `today`.
+pub fn clock(at: SystemTime, zone: &TimeZone, today: Option<Date>) -> String {
+    let Ok(stamp) = Timestamp::try_from(at) else {
+        return "?".into();
+    };
+    let local = stamp.to_zoned_datetime(zone.clone());
+    let format = if Some(local.date()) == today {
+        "%H:%M:%S"
+    } else {
+        "%Y-%m-%d %H:%M:%S"
+    };
+    local.strftime(format).to_string()
+}
+
+/// Says that times are UTC when the system's time zone is unknown.
+pub fn zone_label(zone: &TimeZone) -> &'static str {
+    if zone.is_unknown() { " UTC" } else { "" }
 }
 
 /// Marks an `rtsps://` stream that accepts any certificate.

@@ -9,6 +9,7 @@ mod prompt;
 mod streams;
 #[cfg(test)]
 mod tests;
+mod theme;
 
 use std::ops::ControlFlow;
 use std::time::SystemTime;
@@ -33,10 +34,12 @@ pub use chrome::health_duration;
 use history::Past;
 use prompt::Prompt;
 use streams::SortKey;
+use theme::Theme;
 
 /// Runs the TUI until the user quits, then says why history or a capture
 /// stopped, if either did, and which alerts it could not deliver before it
-/// quit. A replay that reaches the end of its file stays on screen.
+/// quit. A replay that reaches the end of its file stays on screen. A
+/// non-empty `NO_COLOR` draws it without colour.
 pub fn run(
     monitor: &mut Monitor,
     mut source: Source,
@@ -44,6 +47,7 @@ pub fn run(
     mut history: HistoryWriter,
     mut alerts: Alerts,
 ) -> Result<()> {
+    let theme = Theme::new(std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()));
     let mut terminal = ratatui::init();
     let result = event_loop(
         &mut terminal,
@@ -52,6 +56,7 @@ pub fn run(
         requests,
         &mut history,
         &mut alerts,
+        theme,
     );
     ratatui::restore();
     let now = source.now();
@@ -72,6 +77,7 @@ fn event_loop(
     requests: &Requests,
     history: &mut HistoryWriter,
     alerts: &mut Alerts,
+    theme: Theme,
 ) -> Result<()> {
     let zone = TimeZone::system();
     let mut ui = Ui::default();
@@ -99,7 +105,7 @@ fn event_loop(
             webhooks: alerts.deliveries().to_vec(),
         };
         ui.past.tick(ui.view == View::History, history, now);
-        terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
+        terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone, theme))?;
 
         if !event::poll(POLL_PERIOD)? {
             continue;
@@ -168,10 +174,10 @@ const VIEWS: [View; 4] = [View::Streams, View::Detail, View::Events, View::Histo
 impl View {
     fn title(self) -> &'static str {
         match self {
-            Self::Streams => "Streams",
-            Self::Detail => "Detail",
-            Self::Events => "Events",
-            Self::History => "History",
+            Self::Streams => "streams",
+            Self::Detail => "detail",
+            Self::Events => "events",
+            Self::History => "history",
         }
     }
 }
@@ -351,24 +357,38 @@ fn cycle<T: Copy + PartialEq>(all: &[T], current: T, by: usize) -> T {
     all[(at + by) % all.len()]
 }
 
-fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &TimeZone) {
-    let notices = chrome::notices(&ui.trouble);
-    let [summary_area, tabs_area, body, notices_area, help_area] = Layout::vertical([
+/// Every view draws under the same header, rule and tab line, and over the
+/// notices and the help line.
+fn draw(
+    frame: &mut Frame,
+    monitor: &Monitor,
+    ui: &Ui,
+    now: SystemTime,
+    zone: &TimeZone,
+    theme: Theme,
+) {
+    let width = frame.area().width;
+    let notices = chrome::notices(&ui.trouble, theme);
+    let [header, rule, tabs, _, body, _, notices_area, help] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
+        Constraint::Length(1),
         Constraint::Length(notices.len() as u16),
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    frame.render_widget(chrome::header(monitor, now, zone, theme, width), header);
+    frame.render_widget(chrome::rule(theme, width), rule);
+    frame.render_widget(chrome::tabs(ui.view, theme), tabs);
     frame.render_widget(Text::from(notices), notices_area);
 
-    frame.render_widget(chrome::summary(monitor), summary_area);
-    frame.render_widget(chrome::tabs(ui.view), tabs_area);
     match ui.view {
         View::Streams => {
-            let note = chrome::note(format!("sorted by {}", ui.sort.label()));
-            frame.render_widget(note, tabs_area);
+            let note = chrome::note(format!("by {}", ui.sort.label()), theme);
+            frame.render_widget(note, tabs);
             streams::render(frame, body, monitor, ui.selected, ui.sort, now);
         }
         View::Detail => {
@@ -383,15 +403,15 @@ fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &T
                 } else {
                     "changes"
                 };
-                let note = chrome::note(format!("{} newer {changes} above", ui.events_scroll));
-                frame.render_widget(note, tabs_area);
+                let note = format!("{} newer {changes} above", ui.events_scroll);
+                frame.render_widget(chrome::note(note, theme), tabs);
             }
             events::render(frame, body, monitor, ui.events_scroll, now, zone);
         }
         View::History => {
             if let Some(at) = ui.past.as_of() {
-                let as_of = events::clock(at, zone, events::local_date(now, zone));
-                frame.render_widget(chrome::note(format!("as of {as_of}")), tabs_area);
+                let as_of = chrome::clock(at, zone, chrome::local_date(now, zone));
+                frame.render_widget(chrome::note(format!("as of {as_of}"), theme), tabs);
             }
             let selection = (ui.selected, ui.sort);
             history::render(frame, body, monitor, selection, &ui.past, now, zone);
@@ -399,8 +419,9 @@ fn draw(frame: &mut Frame, monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &T
     }
     match &ui.prompt {
         Some(asking) => {
-            prompt::render(frame, help_area, asking, monitor.streams().get(ui.selected))
+            let selected = monitor.streams().get(ui.selected);
+            prompt::render(frame, help, asking, selected, theme);
         }
-        None => frame.render_widget(chrome::help(ui.view), help_area),
+        None => frame.render_widget(chrome::help(ui.view, theme, width), help),
     }
 }

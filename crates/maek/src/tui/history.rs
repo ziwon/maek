@@ -12,7 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Cell, Row, Table, TableState};
 
-use super::events::{clock, local_date};
+use super::chrome::{clock, local_date};
 use super::streams::{self, SortKey};
 use crate::history::{self, HistoryWriter, Reading, StreamHistory};
 

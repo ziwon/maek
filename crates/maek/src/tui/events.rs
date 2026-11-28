@@ -2,8 +2,6 @@
 
 use std::time::SystemTime;
 
-use jiff::Timestamp;
-use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use maek_core::monitor::Monitor;
 use ratatui::Frame;
@@ -12,7 +10,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Cell, Row, Table};
 
-use super::chrome;
+use super::chrome::{self, clock, local_date};
 
 /// Shows the log from `scroll` rows below its newest change. Times are local
 /// to `zone`, or UTC with a label when the system zone is unknown.
@@ -82,23 +80,4 @@ pub fn render(
         .header(header)
         .column_spacing(2);
     frame.render_widget(table, area);
-}
-
-pub fn local_date(at: SystemTime, zone: &TimeZone) -> Option<Date> {
-    let stamp = Timestamp::try_from(at).ok()?;
-    Some(stamp.to_zoned_datetime(zone.clone()).date())
-}
-
-/// `HH:MM:SS`, with the date in front when `at` is not on `today`.
-pub fn clock(at: SystemTime, zone: &TimeZone, today: Option<Date>) -> String {
-    let Ok(stamp) = Timestamp::try_from(at) else {
-        return "?".into();
-    };
-    let local = stamp.to_zoned_datetime(zone.clone());
-    let format = if Some(local.date()) == today {
-        "%H:%M:%S"
-    } else {
-        "%Y-%m-%d %H:%M:%S"
-    };
-    local.strftime(format).to_string()
 }

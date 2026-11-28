@@ -6,8 +6,9 @@ use std::ops::Range;
 use maek_core::monitor::StreamState;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+
+use super::theme::Theme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prompt {
@@ -43,17 +44,20 @@ fn split(input: &str) -> (usize, &str, &str) {
     (input.len() - trimmed.len(), url, name.trim())
 }
 
-pub fn render(frame: &mut Frame, area: Rect, prompt: &Prompt, selected: Option<&StreamState>) {
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    prompt: &Prompt,
+    selected: Option<&StreamState>,
+    theme: Theme,
+) {
     match prompt {
         Prompt::Add { input, error } => {
             let mut line = Line::from(vec![Span::raw(" add stream: "), Span::raw(masked(input))]);
             let cursor = area.x + line.width() as u16;
             line.push_span(match error {
-                Some(error) => Span::styled(format!("   {error}"), Style::new().fg(Color::Red)),
-                None => Span::styled(
-                    "   enter add   esc cancel",
-                    Style::new().fg(Color::DarkGray),
-                ),
+                Some(error) => Span::styled(format!("   {error}"), theme.error()),
+                None => Span::styled("   enter add   esc cancel", theme.dim()),
             });
             frame.render_widget(line, area);
             frame.set_cursor_position((cursor.min(area.right().saturating_sub(1)), area.y));
