@@ -2,6 +2,7 @@ mod api;
 mod cli;
 mod config;
 mod history;
+mod notify;
 mod source;
 mod tui;
 
@@ -22,6 +23,7 @@ use crate::api::Requests;
 use crate::cli::{Cli, Command, SenseArgs};
 use crate::config::Config;
 use crate::history::{HistoryWriter, Target};
+use crate::notify::Alerts;
 use crate::source::Source;
 
 /// How often the front ends look for new observations.
@@ -57,6 +59,9 @@ fn main() -> Result<()> {
 
     let history = Target::of(&cli, &config);
     let requests = api::start(cli.listen.or(config.api_listen), config.api_token)?;
+    // Simulated streams carry the config's names, so their alerts would
+    // pass for real ones.
+    let alerts = notify::start(config.alerts.filter(|_| !cli.demo))?;
     let source = if cli.demo {
         Source::demo(&streams, interval, cli.rtsp_transport)
     } else {
@@ -68,9 +73,9 @@ fn main() -> Result<()> {
 
     let history = HistoryWriter::start(history, SystemTime::now());
     if cli.headless {
-        run_headless(&mut monitor, source, &requests, history, cli.events)
+        run_headless(&mut monitor, source, &requests, history, alerts, cli.events)
     } else {
-        tui::run(&mut monitor, source, &requests, history)
+        tui::run(&mut monitor, source, &requests, history, alerts)
     }
 }
 
@@ -170,6 +175,7 @@ fn run_headless(
     mut source: Source,
     requests: &Requests,
     mut history: HistoryWriter,
+    mut alerts: Alerts,
     events: bool,
 ) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -206,7 +212,11 @@ fn run_headless(
                 break 'run;
             }
         }
-        history.feed(monitor, SystemTime::now());
+        let now = SystemTime::now();
+        history.feed(monitor, now);
+        for failure in alerts.update(monitor, now) {
+            eprintln!("{failure}");
+        }
         if !reported && let Some(error) = history.error() {
             eprintln!("{error}");
             reported = true;
@@ -216,6 +226,9 @@ fn run_headless(
     history.close(monitor, SystemTime::now());
     if !reported && let Some(error) = history.error() {
         eprintln!("{error}");
+    }
+    for failure in alerts.close(monitor, SystemTime::now()) {
+        eprintln!("{failure}");
     }
     Ok(())
 }

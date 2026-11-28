@@ -1,15 +1,19 @@
-//! The TOML config file: streams, interval and health thresholds.
+//! The TOML config file: streams, interval, health thresholds and alerts.
 
 use std::env;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
-use maek_core::health::Thresholds;
+use maek_core::alert::AlertRules;
+use maek_core::health::{Health, Thresholds};
 use maek_core::model::{RtspTransport, StreamSpec};
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 
 use crate::api::Token;
+use crate::notify::{Alerting, Webhook};
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +32,8 @@ pub struct Config {
     pub history: Option<bool>,
     /// Where the history file is.
     pub history_path: Option<PathBuf>,
+    #[serde(default, deserialize_with = "alerting")]
+    pub alerts: Option<Alerting>,
 }
 
 /// Every field is optional so a config only names what it changes.
@@ -57,6 +63,64 @@ fn transport<'de, D: Deserializer<'de>>(
         .parse()
         .map(Some)
         .map_err(serde::de::Error::custom)
+}
+
+/// `[alerts]` as written. A key left out keeps its [`AlertRules`] default.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertsTable {
+    notify: Option<Vec<Problem>>,
+    recovery: Option<bool>,
+    cooldown_secs: Option<u64>,
+    #[serde(default)]
+    webhooks: Vec<Webhook>,
+}
+
+/// The states `notify` can name.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Problem {
+    Degraded,
+    Unmeasured,
+    Down,
+}
+
+/// Reads `[alerts]`, which must name somewhere to send them and something
+/// to send.
+fn alerting<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Alerting>, D::Error> {
+    let table = AlertsTable::deserialize(deserializer)?;
+    if table.webhooks.is_empty() {
+        return Err(D::Error::custom(
+            "[alerts] needs at least one [[alerts.webhooks]]",
+        ));
+    }
+    let defaults = AlertRules::default();
+    let notify = match table.notify {
+        None => defaults.notify,
+        Some(states) if states.is_empty() => {
+            return Err(D::Error::custom(
+                "notify must name at least one of `degraded`, `unmeasured`, `down`",
+            ));
+        }
+        Some(states) => states
+            .into_iter()
+            .map(|state| match state {
+                Problem::Degraded => Health::Degraded,
+                Problem::Unmeasured => Health::Unmeasured,
+                Problem::Down => Health::Down,
+            })
+            .collect(),
+    };
+    Ok(Some(Alerting {
+        rules: AlertRules {
+            notify,
+            recovery: table.recovery.unwrap_or(defaults.recovery),
+            cooldown: table
+                .cooldown_secs
+                .map_or(defaults.cooldown, Duration::from_secs),
+        },
+        webhooks: table.webhooks,
+    }))
 }
 
 impl Config {
@@ -165,6 +229,7 @@ pub fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::{Format, WebhookUrl};
 
     fn parse(text: &str) -> Config {
         toml::from_str(text).unwrap()
@@ -362,6 +427,110 @@ mod tests {
                 "space",
                 "interval = \"admin:se cret@cam\"\n",
                 "line 1, column 12: invalid type: string \"…\", expected f64",
+            ),
+        ];
+        let shown: Vec<_> = cases
+            .iter()
+            .map(|(name, text, _)| load_error(name, text))
+            .collect();
+        let expected: Vec<_> = cases.iter().map(|(.., expected)| *expected).collect();
+        assert_eq!(shown, expected);
+    }
+
+    fn webhook(url: &str, format: Format) -> Webhook {
+        Webhook {
+            url: WebhookUrl::try_from(url.to_owned()).unwrap(),
+            format,
+        }
+    }
+
+    #[test]
+    fn alerts_parse_with_defaults_for_what_is_left_out() {
+        assert_eq!(parse("").alerts, None);
+
+        let config = parse(
+            r#"
+            [alerts]
+            notify = ["degraded", "down"]
+            recovery = false
+            cooldown_secs = 0
+
+            [[alerts.webhooks]]
+            url = "https://hooks.slack.com/services/T0/B0/secret"
+            format = "slack"
+
+            [[alerts.webhooks]]
+            url = "http://127.0.0.1:9000/hook"
+            "#,
+        );
+        assert_eq!(
+            config.alerts,
+            Some(Alerting {
+                rules: AlertRules {
+                    notify: [Health::Degraded, Health::Down].into(),
+                    recovery: false,
+                    cooldown: Duration::ZERO,
+                },
+                webhooks: vec![
+                    webhook(
+                        "https://hooks.slack.com/services/T0/B0/secret",
+                        Format::Slack
+                    ),
+                    webhook("http://127.0.0.1:9000/hook", Format::Json),
+                ],
+            })
+        );
+        assert!(!format!("{config:?}").contains("secret"));
+
+        let config = parse("[[alerts.webhooks]]\nurl = \"https://example.com/hook\"");
+        assert_eq!(
+            config.alerts.map(|alerts| alerts.rules),
+            Some(AlertRules::default())
+        );
+    }
+
+    #[test]
+    fn alert_errors_never_show_a_webhook_url_past_its_host() {
+        let cases = [
+            (
+                "plain-http",
+                "[[alerts.webhooks]]\nurl = \"http://10.0.0.9:8080/hook/secret\"\n",
+                "line 2, column 7: webhook http://10.0.0.9:8080: use https://, or http:// to a loopback address",
+            ),
+            (
+                "not-a-url",
+                "[[alerts.webhooks]]\nurl = \"hooks.slack.com/services/secret\"\n",
+                "line 2, column 7: a webhook url must be a whole http:// or https:// URL",
+            ),
+            (
+                "swapped",
+                "[[alerts.webhooks]]\nurl = \"slack\"\nformat = \"https://hooks.slack.com/services/secret\"\n",
+                "line 3, column 10: a webhook's format must be `json` or `slack`",
+            ),
+            (
+                "bad-format",
+                "[[alerts.webhooks]]\nurl = \"https://hooks.slack.com/services/secret\"\nformat = \"teams\"\n",
+                "line 3, column 10: a webhook's format must be `json` or `slack`",
+            ),
+            (
+                "unknown-key",
+                "[[alerts.webhooks]]\nurl = \"https://hooks.slack.com/services/secret\"\nmethod = \"POST\"\n",
+                "line 3, column 1: unknown field `method`, expected `url` or `format`",
+            ),
+            (
+                "no-webhooks",
+                "[alerts]\ncooldown_secs = 60\n",
+                "line 1, column 1: [alerts] needs at least one [[alerts.webhooks]]",
+            ),
+            (
+                "empty-notify",
+                "[alerts]\nnotify = []\n[[alerts.webhooks]]\nurl = \"https://example.com/secret\"\n",
+                "line 1, column 1: notify must name at least one of `degraded`, `unmeasured`, `down`",
+            ),
+            (
+                "healthy",
+                "[alerts]\nnotify = [\"healthy\"]\n[[alerts.webhooks]]\nurl = \"https://example.com/secret\"\n",
+                "line 2, column 11: unknown variant `healthy`, expected one of `degraded`, `unmeasured`, `down`",
             ),
         ];
         let shown: Vec<_> = cases

@@ -24,24 +24,37 @@ use ratatui::{DefaultTerminal, Frame};
 use crate::POLL_PERIOD;
 use crate::api::Requests;
 use crate::history::HistoryWriter;
+use crate::notify::Alerts;
 use crate::source::{self, Source};
+pub use chrome::health_duration;
 use prompt::Prompt;
 use streams::SortKey;
 
 /// Runs the TUI until the user quits, then says why history stopped, if it
-/// did.
+/// did, and which alerts it could not deliver before it quit.
 pub fn run(
     monitor: &mut Monitor,
     source: Source,
     requests: &Requests,
     mut history: HistoryWriter,
+    mut alerts: Alerts,
 ) -> Result<()> {
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, monitor, source, requests, &mut history);
+    let result = event_loop(
+        &mut terminal,
+        monitor,
+        source,
+        requests,
+        &mut history,
+        &mut alerts,
+    );
     ratatui::restore();
     history.close(monitor, SystemTime::now());
     if let Some(error) = history.error() {
         eprintln!("{error}");
+    }
+    for failure in alerts.close(monitor, SystemTime::now()) {
+        eprintln!("{failure}");
     }
     result
 }
@@ -52,6 +65,7 @@ fn event_loop(
     mut source: Source,
     requests: &Requests,
     history: &mut HistoryWriter,
+    alerts: &mut Alerts,
 ) -> Result<()> {
     let zone = TimeZone::system();
     let mut ui = Ui::default();
@@ -62,6 +76,8 @@ fn event_loop(
             observe(monitor, &mut ui, &id, observation, now);
         }
         history.feed(monitor, now);
+        // The TUI has nowhere to show a failed delivery yet.
+        alerts.update(monitor, now);
         terminal.draw(|frame| draw(frame, monitor, &ui, now, &zone))?;
 
         if !event::poll(POLL_PERIOD)? {
