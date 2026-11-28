@@ -582,6 +582,7 @@ dependencies = [
  "anyhow",
  "clap",
  "jiff",
+ "maek-capture",
  "maek-core",
  "maek-proto",
  "ratatui",

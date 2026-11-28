@@ -16,7 +16,7 @@ use maek_core::monitor::{Cause, Monitor, StreamState, Transition};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::api::Requests;
-use crate::cli::Cli;
+use crate::cli::{Cli, Command, SenseArgs};
 use crate::config::Config;
 use crate::source::Source;
 
@@ -25,6 +25,11 @@ const POLL_PERIOD: Duration = Duration::from_millis(100);
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return match command {
+            Command::Sense(args) => sense(args),
+        };
+    }
     let config = load_config(&cli)?;
 
     let interval = Duration::try_from_secs_f64(cli.interval.or(config.interval).unwrap_or(1.0))
@@ -58,6 +63,23 @@ fn main() -> Result<()> {
     } else {
         tui::run(&mut monitor, source, &requests)
     }
+}
+
+#[cfg(feature = "capture")]
+fn sense(args: SenseArgs) -> Result<()> {
+    let source = match (args.interface, args.read) {
+        (Some(interface), _) => maek_capture::Source::Interface(interface),
+        (None, Some(path)) => maek_capture::Source::File(path),
+        (None, None) => bail!("pass --interface IFACE or --read FILE"),
+    };
+    let config = maek_capture::report(&source, args.seconds.map(Duration::from_secs))?;
+    let _ = io::stdout().write_all(config.as_bytes());
+    Ok(())
+}
+
+#[cfg(not(feature = "capture"))]
+fn sense(_: SenseArgs) -> Result<()> {
+    bail!("maek sense needs a build with --features capture")
 }
 
 /// Loads the config named on the command line. Without one, and with nothing

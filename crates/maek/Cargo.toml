@@ -6,8 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# `maek sense`, which needs libpcap to build and run.
+capture = ["dep:maek-capture"]
+
 [dependencies]
 maek-core.workspace = true
+maek-capture = { workspace = true, optional = true, features = ["pcap"] }
 
 anyhow.workspace = true
 clap.workspace = true

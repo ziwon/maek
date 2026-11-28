@@ -1,11 +1,14 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
-#[command(name = "maek", version, about)]
+#[command(name = "maek", version, about, args_conflicts_with_subcommands = true)]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     /// Stream URLs to monitor, in addition to those in the config:
     /// rtsp://[user:password@]host[:port]/path, or rtp://address:port to
     /// listen for RTP on a multicast group or local address
@@ -36,4 +39,32 @@ pub struct Cli {
     /// the config's api_listen, if any]
     #[arg(long, value_name = "ADDR")]
     pub listen: Option<SocketAddr>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Find RTSP and RTP streams in captured traffic and print them as config
+    Sense(SenseArgs),
+}
+
+/// A build without capture support parses these only to say so.
+#[derive(Args, Debug)]
+#[cfg_attr(
+    feature = "capture",
+    command(group(clap::ArgGroup::new("input").required(true).args(["interface", "read"])))
+)]
+#[cfg_attr(not(feature = "capture"), allow(dead_code))]
+pub struct SenseArgs {
+    /// Capture on this network interface
+    #[arg(long, value_name = "IFACE")]
+    pub interface: Option<String>,
+
+    /// Read this capture file (pcap or pcapng)
+    #[arg(long, value_name = "FILE")]
+    pub read: Option<PathBuf>,
+
+    /// How long to capture, or how much of the file to read [default: 30
+    /// for an interface, the whole file]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub seconds: Option<u64>,
 }
