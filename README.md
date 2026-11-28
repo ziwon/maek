@@ -52,7 +52,9 @@ in every view, for as long as it lasts:
 
 The first line stays once history stops. A capture that stops, because its
 interface went away or its file is damaged, shows `capture stopped:` and why
-in the same way. An alert line belongs to one webhook. It shows the newest failure and how many alerts to that webhook
+in the same way. A receive buffer smaller than maek asks for shows `the
+kernel granted …` for as long as maek runs ([Packets this host
+drops](#packets-this-host-drops)). An alert line belongs to one webhook. It shows the newest failure and how many alerts to that webhook
 failed since maek started, and it goes away once an alert to that webhook is
 delivered.
 
@@ -162,7 +164,7 @@ $ curl -s -X POST 127.0.0.1:7070/v1/streams/rtp%3A%2F%2F239.1.1.1%3A5004/pause
 | `POST /v1/streams/{id}/pause` or `…/resume` | `200` with the stream. `404` for an unknown stream, `409` when it is already paused, or not paused |
 | `GET /v1/events?limit=N` | `200`, the `N` newest health changes, newest first (100 by default, at most 1000): `stream`, `name`, `from`, `to`, `at`, `cause` |
 | `GET /v1/history` | `200`, one object per stream in the history, as `maek history` lists them: `id`, `name`, `windows`, and `last_incident`. `windows` has `24h`, `7d` and `30d`, each `{down_secs, unmeasured_secs, degraded_secs, paused_secs, incidents}` in whole seconds. `404` when history is off, `503` with the reason when it stopped |
-| `GET /v1/status` | `200`, `{"history": {"enabled", "error"}, "alerts": {"webhooks": [{"host", "sent", "failed", "last_error"}]}}` |
+| `GET /v1/status` | `200`, `{"history": {"enabled", "error"}, "alerts": {"webhooks": [{"host", "sent", "failed", "last_error"}]}, "receive_buffer": {"asked", "granted", "warning"}}` |
 
 `{id}` is the stream's `id`, percent-encoded: `rtp://239.1.1.1:5004` is
 `rtp%3A%2F%2F239.1.1.1%3A5004`. `since`, `at` and `last_incident` are UTC
@@ -175,10 +177,14 @@ in red. `history.enabled` is false only with `--no-history` or
 `history = false`, and `error` says why history stopped. Each webhook, in
 config order, is named by its scheme, host and port. `sent` and `failed`
 count its alerts since maek started, and `last_error` is the newest
-failure's reason until a later alert to it is delivered:
+failure's reason until a later alert to it is delivered. `receive_buffer`
+is `null` until a stream that listens on UDP starts. Then `asked` and
+`granted` are its receive buffer in bytes, and `warning` is the line
+`--headless` prints, or `null` when the kernel granted all of it
+([Packets this host drops](#packets-this-host-drops)):
 
 ```json
-{"history":{"enabled":true,"error":null},"alerts":{"webhooks":[{"host":"http://127.0.0.1:9665","sent":1,"failed":2,"last_error":null}]}}
+{"history":{"enabled":true,"error":null},"alerts":{"webhooks":[{"host":"http://127.0.0.1:9665","sent":1,"failed":2,"last_error":null}]},"receive_buffer":{"asked":4194304,"granted":212992,"warning":"the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304"}}
 ```
 
 No answer contains a password. Streams are named by their URL without
@@ -295,6 +301,41 @@ refuses UDP reads `unmeasured setup refused`, and maek does not fall back
 to TCP. The camera must be able to send UDP to maek's address, so UDP does
 not work through NAT, or through a firewall that blocks it. An `rtp://`
 stream that names a transport is an error.
+
+## Packets this host drops
+
+The kernel holds what arrives for an `rtp://` stream, or for an RTSP stream
+over UDP, in a receive buffer until maek reads it, and drops what does not
+fit. A camera's burst can overflow it, and so can maek falling behind. The
+network delivered those packets, so their gap is not the stream's loss.
+
+On Linux the kernel counts the packets it drops at each socket, and maek
+reads that count with the packets. An interval in which the kernel dropped
+packets at a stream's socket reads `unmeasured receiver dropped packets`,
+with no numbers, and the next interval measures only its own packets.
+Like any unmeasured interval, history counts it, and it alerts with the
+default `notify`. Other systems keep no such count, so there maek counts
+those packets as the stream's loss.
+
+maek asks for a 4 MiB receive buffer for each such socket. When the first
+stream that listens on UDP starts, maek checks what the kernel granted. If
+it is less, `--headless` prints one line on stderr, the TUI shows it in red
+above the help line, and `GET /v1/status` gives it under `receive_buffer`:
+
+```console
+$ maek --headless rtp://239.1.1.1:5004
+warning: the kernel granted 208 KB of the 4096 KB receive buffer maek asks for, so bursts may be dropped here; raise net.core.rmem_max to 4194304
+```
+
+A stock Linux grants 212992 bytes, and an I-frame of 300 packets overflows
+that. To raise the limit now, and after a reboot:
+
+```console
+$ sudo sysctl -w net.core.rmem_max=4194304
+$ echo 'net.core.rmem_max = 4194304' | sudo tee /etc/sysctl.d/90-maek.conf
+```
+
+RTSP over TCP, `--demo` and a capture bind no such socket, and never warn.
 
 ## RTSP over TLS
 
