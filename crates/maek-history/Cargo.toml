@@ -1,0 +1,15 @@
+[package]
+name = "maek-history"
+description = "Stream health changes kept in SQLite, and the time spent in each state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+maek-core.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true
