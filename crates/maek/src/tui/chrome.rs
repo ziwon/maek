@@ -1,11 +1,15 @@
-//! What every view shares: the summary line, and how health is written.
+//! What every view shares: the summary, tab and help lines, and how health
+//! and measurements are written.
 
 use std::time::SystemTime;
 
 use maek_core::health::Health;
-use maek_core::monitor::Monitor;
+use maek_core::model::{Observation, Sample};
+use maek_core::monitor::{Monitor, StreamState};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+
+use super::{VIEWS, View};
 
 const HEALTH_ORDER: [Health; 5] = [
     Health::Healthy,
@@ -53,6 +57,45 @@ pub fn summary(monitor: &Monitor) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The active tab is drawn in color, not reverse video, which marks only the
+/// selected row.
+pub fn tabs(active: View) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, view) in VIEWS.into_iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let style = if view == active {
+            Style::new()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        spans.push(Span::styled(
+            format!(" {} {} ", index + 1, view.title()),
+            style,
+        ));
+    }
+    Line::from(spans)
+}
+
+pub fn help(view: View) -> Line<'static> {
+    let keys = match view {
+        View::Streams => "q quit   ↑/↓ select   enter detail   s sort   tab/1-2 view",
+        View::Detail => "q quit   ↑/↓ stream   esc back   tab/1-2 view",
+    };
+    Line::styled(format!(" {keys}"), Style::new().fg(Color::DarkGray))
+}
+
+/// Context for the current view, at the right end of the tab line.
+pub fn note(text: String) -> Line<'static> {
+    let text = Span::styled(format!("{text} "), Style::new().fg(Color::DarkGray));
+    Line::from(text).right_aligned()
+}
+
+/// How long a stream has held its health: `12s`, `3m`, `2h05m`, `4d03h`.
 pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
     let Some(since) = since else {
         return "—".into();
@@ -65,5 +108,67 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
         60..=3599 => format!("{minutes}m"),
         3600..=86399 => format!("{hours}h{:02}m", minutes % 60),
         _ => format!("{}d{:02}h", hours / 24, hours % 24),
+    }
+}
+
+/// Why the stream's latest observation has no measurement, if it has none.
+pub fn reason(stream: &StreamState) -> Option<String> {
+    match stream.latest()? {
+        Observation::Measured(_) => None,
+        Observation::Unmeasured(reason) => Some(reason.to_string()),
+        Observation::Unreachable(reason) => Some(reason.to_string()),
+    }
+}
+
+/// One number a measurement carries, and how the TUI writes it.
+pub struct Metric {
+    pub name: &'static str,
+    unit: &'static str,
+    decimals: usize,
+    read: fn(&Sample) -> Option<f64>,
+}
+
+pub const BITRATE: Metric = Metric {
+    name: "bitrate",
+    unit: " kbps",
+    decimals: 0,
+    read: |sample| Some(sample.bitrate_kbps),
+};
+pub const LOSS: Metric = Metric {
+    name: "loss",
+    unit: "%",
+    decimals: 1,
+    read: |sample| Some(sample.loss_pct),
+};
+pub const JITTER: Metric = Metric {
+    name: "jitter",
+    unit: " ms",
+    decimals: 1,
+    read: |sample| Some(sample.jitter_ms),
+};
+pub const FPS: Metric = Metric {
+    name: "fps",
+    unit: "",
+    decimals: 0,
+    read: |sample| sample.fps,
+};
+
+impl Metric {
+    pub fn of(&self, observation: &Observation) -> Option<f64> {
+        match observation {
+            Observation::Measured(sample) => (self.read)(sample),
+            _ => None,
+        }
+    }
+
+    pub fn latest(&self, stream: &StreamState) -> Option<f64> {
+        stream.latest().and_then(|observation| self.of(observation))
+    }
+
+    pub fn show(&self, value: Option<f64>) -> String {
+        value.map_or_else(
+            || "—".into(),
+            |value| format!("{value:.*}{}", self.decimals, self.unit),
+        )
     }
 }
