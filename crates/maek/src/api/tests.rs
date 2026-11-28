@@ -3,7 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, UNIX_EPOCH};
 
 use maek_core::health::Thresholds;
-use maek_core::model::{Sample, Unmeasured, Unreachable};
+use maek_core::model::{Sample, StreamSpec, Unmeasured, Unreachable};
 use maek_core::monitor::Cause;
 use serde_json::Value;
 
@@ -44,7 +44,7 @@ impl Front {
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         let (client, requests) = connect();
         Self {
-            source: Source::demo(&specs, Duration::ZERO),
+            source: Source::demo(&specs, Duration::ZERO, RtspTransport::Tcp),
             monitor,
             client,
             requests,
@@ -103,6 +103,7 @@ fn each_endpoint_parses_to_its_command() {
     let add = |name: Option<&str>| ApiCommand::AddStream {
         url: "rtsp://cam/live".into(),
         name: name.map(String::from),
+        transport: None,
     };
     for (method, url, body, expected) in [
         ("GET", "/v1/streams", "", ApiCommand::ListStreams),
@@ -124,6 +125,16 @@ fn each_endpoint_parses_to_its_command() {
             "/v1/streams",
             r#"{"url": "rtsp://cam/live", "name": "  "}"#,
             add(None),
+        ),
+        (
+            "POST",
+            "/v1/streams",
+            r#"{"url": "rtsp://cam/live", "transport": "udp"}"#,
+            ApiCommand::AddStream {
+                url: "rtsp://cam/live".into(),
+                name: None,
+                transport: Some(RtspTransport::Udp),
+            },
         ),
         (
             "DELETE",
@@ -233,6 +244,8 @@ fn a_bad_body_is_rejected_without_repeating_it() {
         r#""rtsp://admin:secret@cam/live""#,
         r#"{"url": ["rtsp://admin:secret@cam/live"]}"#,
         r#"{"url": "rtsp://admin:secret@cam/live", "name": 7}"#,
+        r#"{"url": "rtsp://admin:secret@cam/live", "transport": "UDP"}"#,
+        r#"{"url": "rtsp://admin:secret@cam/live", "transport": true}"#,
     ] {
         let rejected = parse("POST", "/v1/streams", body.as_bytes()).unwrap_err();
         assert_eq!(rejected.status, 400, "{body}");
@@ -414,6 +427,47 @@ fn adding_a_stream_starts_it_and_never_repeats_its_password() {
     }
     assert_eq!(front.monitor.streams().len(), 3);
     assert!(front.changes.is_empty());
+}
+
+#[test]
+fn an_added_stream_gets_the_transport_it_names_or_the_default() {
+    let mut front = Front::new([]);
+    front.source = Source::demo(&[], Duration::ZERO, RtspTransport::Udp);
+    for body in [
+        r#"{"url": "rtsp://cam-1/live"}"#,
+        r#"{"url": "rtsp://cam-2/live", "transport": "tcp"}"#,
+        r#"{"url": "rtsp://cam-3/live", "transport": "udp"}"#,
+    ] {
+        assert_eq!(
+            front.call("POST", "/v1/streams", body, at(0)).0,
+            201,
+            "{body}"
+        );
+    }
+    let transports: Vec<_> = front
+        .monitor
+        .streams()
+        .iter()
+        .map(|stream| stream.spec.transport)
+        .collect();
+    assert_eq!(
+        transports,
+        [RtspTransport::Udp, RtspTransport::Tcp, RtspTransport::Udp]
+    );
+
+    assert_eq!(
+        front.call(
+            "POST",
+            "/v1/streams",
+            r#"{"url": "rtp://239.1.1.1:5004", "transport": "udp"}"#,
+            at(1)
+        ),
+        (
+            422,
+            error("rtp://239.1.1.1:5004: only rtsp:// streams take a transport")
+        )
+    );
+    assert_eq!(front.monitor.streams().len(), 3);
 }
 
 #[test]

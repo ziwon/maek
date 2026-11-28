@@ -3,7 +3,6 @@
 
 use std::ops::Range;
 
-use maek_core::model::StreamSpec;
 use maek_core::monitor::StreamState;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -31,12 +30,10 @@ impl Prompt {
     }
 }
 
-/// The stream the add line describes.
-pub fn spec(input: &str) -> StreamSpec {
-    match split(input) {
-        (_, url, "") => StreamSpec::from_url(url),
-        (_, url, name) => StreamSpec::new(name, url),
-    }
+/// The URL and the name, if any, that the add line describes.
+pub fn stream(input: &str) -> (&str, Option<&str>) {
+    let (_, url, name) = split(input);
+    (url, Some(name).filter(|name| !name.is_empty()))
 }
 
 /// The URL in the add line with its byte offset, and the name after it.

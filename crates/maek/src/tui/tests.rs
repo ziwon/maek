@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use jiff::tz::{TimeZone, offset};
 use maek_core::health::Thresholds;
-use maek_core::model::{Sample, StreamSpec, Unmeasured, Unreachable};
+use maek_core::model::{RtspTransport, Sample, StreamSpec, Unmeasured, Unreachable};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -60,7 +60,7 @@ impl Tui {
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         let (client, requests) = api::connect();
         Self {
-            source: Source::demo(&specs, Duration::ZERO),
+            source: Source::demo(&specs, Duration::ZERO, RtspTransport::Tcp),
             monitor,
             ui: Ui::default(),
             zone: SEOUL,

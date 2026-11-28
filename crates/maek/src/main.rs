@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use maek_core::health::Health;
-use maek_core::model::{Observation, StreamSpec};
+use maek_core::model::{Observation, RtspTransport, StreamSpec};
 use maek_core::monitor::{Cause, Monitor, StreamState, Transition};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
@@ -37,8 +37,10 @@ fn main() -> Result<()> {
         .filter(|interval| !interval.is_zero())
         .context("the interval must be a positive number of seconds")?;
 
-    let mut streams = config.streams();
-    streams.extend(cli.urls.iter().map(StreamSpec::from_url));
+    let mut streams = config.streams(cli.rtsp_transport)?;
+    for url in &cli.urls {
+        streams.push(stream_spec(url, None, None, cli.rtsp_transport)?);
+    }
     if streams.is_empty() && cli.demo {
         streams = demo_streams();
     }
@@ -50,12 +52,12 @@ fn main() -> Result<()> {
 
     let requests = api::start(cli.listen.or(config.api_listen), config.api_token)?;
     let source = if cli.demo {
-        Source::demo(&streams, interval)
+        Source::demo(&streams, interval, cli.rtsp_transport)
     } else {
         for stream in &streams {
             check_collectable(&stream.url)?;
         }
-        Source::live(&streams, interval)?
+        Source::live(&streams, interval, cli.rtsp_transport)?
     };
 
     if cli.headless {
@@ -100,10 +102,30 @@ fn load_config(cli: &Cli) -> Result<Config> {
         );
     }
     let config = Config::load(&path)?;
-    if config.streams().is_empty() {
+    if config.streams(cli.rtsp_transport)?.is_empty() {
         bail!("{} lists no streams", path.display());
     }
     Ok(config)
+}
+
+/// The stream a user describes in the config, on the command line, in the
+/// TUI's add line or in an API request. One that names no transport gets
+/// `default`.
+pub fn stream_spec(
+    url: &str,
+    name: Option<&str>,
+    transport: Option<RtspTransport>,
+    default: RtspTransport,
+) -> Result<StreamSpec> {
+    let mut spec = match name {
+        Some(name) => StreamSpec::new(name, url),
+        None => StreamSpec::from_url(url),
+    };
+    if transport.is_some() && StreamUrl::parse(url).is_ok_and(|url| url.scheme == Scheme::Rtp) {
+        bail!("{}: only rtsp:// streams take a transport", spec.id);
+    }
+    spec.transport = transport.unwrap_or(default);
+    Ok(spec)
 }
 
 /// Rejects, before anything starts, URLs that no collector can handle.

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use maek_core::health::Health;
-use maek_core::model::{Observation, StreamId, StreamSpec};
+use maek_core::model::{Observation, RtspTransport, StreamId};
 use maek_core::monitor::{AlreadyMonitored, Monitor, StreamState, Transition};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -30,6 +30,7 @@ enum ApiCommand {
     AddStream {
         url: String,
         name: Option<String>,
+        transport: Option<RtspTransport>,
     },
     RemoveStream(StreamId),
     Pause(StreamId),
@@ -209,20 +210,34 @@ fn parse(method: &str, url: &str, body: &[u8]) -> Result<ApiCommand, Reply> {
 struct NewStream {
     url: String,
     name: Option<String>,
+    transport: Option<String>,
 }
 
 fn new_stream(body: &[u8]) -> Result<ApiCommand, Reply> {
     // serde's messages can quote the body, and the body can hold a password.
-    let NewStream { url, name } = serde_json::from_slice(body).map_err(|_| {
+    let bad_body = || {
         Reply::error(
             400,
-            r#"the body must be a JSON object with a string "url" and an optional string "name""#,
+            r#"the body must be a JSON object with a string "url", an optional string "name", and an optional "transport" of "tcp" or "udp""#,
         )
-    })?;
+    };
+    let NewStream {
+        url,
+        name,
+        transport,
+    } = serde_json::from_slice(body).map_err(|_| bad_body())?;
+    let transport = transport
+        .map(|transport| transport.parse())
+        .transpose()
+        .map_err(|_| bad_body())?;
     let name = name
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
-    Ok(ApiCommand::AddStream { url, name })
+    Ok(ApiCommand::AddStream {
+        url,
+        name,
+        transport,
+    })
 }
 
 fn stream_id(segment: &str) -> Result<StreamId, Reply> {
@@ -276,14 +291,14 @@ fn apply(
             let streams: Vec<StreamView> = monitor.streams().iter().map(StreamView::of).collect();
             (Reply::json(200, &streams), None)
         }
-        ApiCommand::AddStream { url, name } => {
-            let spec = match name {
-                Some(name) => StreamSpec::new(name, url),
-                None => StreamSpec::from_url(url),
-            };
-            let id = spec.id.clone();
-            let reply = match source::add_stream(monitor, source, spec, at) {
-                Ok(()) => Reply::json(201, &json!({ "id": id.as_str() })),
+        ApiCommand::AddStream {
+            url,
+            name,
+            transport,
+        } => {
+            let added = source::add_stream(monitor, source, &url, name.as_deref(), transport, at);
+            let reply = match added {
+                Ok(id) => Reply::json(201, &json!({ "id": id.as_str() })),
                 Err(error) if error.is::<AlreadyMonitored>() => Reply::error(409, error),
                 Err(error) => Reply::error(422, format!("{error:#}")),
             };

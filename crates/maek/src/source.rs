@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use maek_core::collect::{self, sim::Sim};
-use maek_core::model::{Observation, StreamId, StreamSpec};
+use maek_core::model::{Observation, RtspTransport, StreamId, StreamSpec};
 use maek_core::monitor::{Monitor, Transition};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -18,23 +18,27 @@ pub enum Source {
         sims: Vec<(StreamId, Sim)>,
         interval: Duration,
         next_step: Instant,
+        rtsp_transport: RtspTransport,
     },
     Live {
         collectors: HashMap<StreamId, JoinHandle<()>>,
         sender: Sender<(StreamId, Observation)>,
         observations: Receiver<(StreamId, Observation)>,
         interval: Duration,
+        rtsp_transport: RtspTransport,
         /// Runs the collectors; dropping it stops them.
         runtime: Runtime,
     },
 }
 
 impl Source {
-    pub fn demo(streams: &[StreamSpec], interval: Duration) -> Self {
+    /// `rtsp_transport` is for streams added later that name no transport.
+    pub fn demo(streams: &[StreamSpec], interval: Duration, rtsp_transport: RtspTransport) -> Self {
         let mut source = Self::Demo {
             sims: Vec::new(),
             interval,
             next_step: Instant::now(),
+            rtsp_transport,
         };
         for stream in streams {
             source.start(stream);
@@ -43,7 +47,12 @@ impl Source {
     }
 
     /// Starts one collector per stream on a background runtime.
-    pub fn live(streams: &[StreamSpec], interval: Duration) -> Result<Self> {
+    /// `rtsp_transport` is for streams added later that name no transport.
+    pub fn live(
+        streams: &[StreamSpec],
+        interval: Duration,
+        rtsp_transport: RtspTransport,
+    ) -> Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -55,6 +64,7 @@ impl Source {
             sender,
             observations,
             interval,
+            rtsp_transport,
             runtime,
         };
         for stream in streams {
@@ -98,6 +108,14 @@ impl Source {
         }
     }
 
+    fn rtsp_transport(&self) -> RtspTransport {
+        match self {
+            Self::Demo { rtsp_transport, .. } | Self::Live { rtsp_transport, .. } => {
+                *rtsp_transport
+            }
+        }
+    }
+
     /// Returns the observations made since the last call, without blocking.
     pub fn drain(&mut self) -> Vec<(StreamId, Observation)> {
         match self {
@@ -105,6 +123,7 @@ impl Source {
                 sims,
                 interval,
                 next_step,
+                ..
             } => {
                 let now = Instant::now();
                 if now < *next_step {
@@ -120,17 +139,20 @@ impl Source {
     }
 }
 
-/// Checks the URL as the command line does, then starts monitoring it.
+/// Checks the stream as the command line does, then starts monitoring it.
 pub fn add_stream(
     monitor: &mut Monitor,
     source: &mut Source,
-    spec: StreamSpec,
+    url: &str,
+    name: Option<&str>,
+    transport: Option<RtspTransport>,
     at: SystemTime,
-) -> Result<()> {
+) -> Result<StreamId> {
+    let spec = crate::stream_spec(url, name, transport, source.rtsp_transport())?;
     crate::check_collectable(&spec.url)?;
     let stream = monitor.add(spec, at)?;
     source.start(&stream.spec);
-    Ok(())
+    Ok(stream.spec.id.clone())
 }
 
 pub fn remove_stream(
@@ -204,7 +226,12 @@ mod tests {
     #[test]
     fn a_stopped_collector_sends_nothing_more_and_frees_its_address() {
         let [(port, stopped), (_, running)] = two_listeners();
-        let mut source = Source::live(&[stopped.clone(), running.clone()], INTERVAL).unwrap();
+        let mut source = Source::live(
+            &[stopped.clone(), running.clone()],
+            INTERVAL,
+            RtspTransport::Tcp,
+        )
+        .unwrap();
         next_from(&mut source, &stopped.id);
 
         source.stop(&stopped.id);

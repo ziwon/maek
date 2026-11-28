@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use maek_core::model::RtspTransport;
 
 #[derive(Parser, Debug)]
 #[command(name = "maek", version, about, args_conflicts_with_subcommands = true)]
@@ -39,6 +40,11 @@ pub struct Cli {
     /// the config's api_listen, if any]
     #[arg(long, value_name = "ADDR")]
     pub listen: Option<SocketAddr>,
+
+    /// How RTSP streams that name no transport receive RTP, including those
+    /// added while maek runs: tcp, or udp to measure loss on the network
+    #[arg(long, value_name = "tcp|udp", default_value = "tcp")]
+    pub rtsp_transport: RtspTransport,
 }
 
 #[derive(Subcommand, Debug)]

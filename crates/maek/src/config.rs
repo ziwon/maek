@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
 use maek_core::health::Thresholds;
-use maek_core::model::StreamSpec;
-use serde::Deserialize;
+use maek_core::model::{RtspTransport, StreamSpec};
+use serde::{Deserialize, Deserializer};
 
 use crate::api::Token;
 
@@ -40,6 +40,18 @@ struct ThresholdOverrides {
 struct StreamEntry {
     name: Option<String>,
     url: String,
+    #[serde(default, deserialize_with = "transport")]
+    transport: Option<RtspTransport>,
+}
+
+/// maek-core has no serde, so its `FromStr` reads the value.
+fn transport<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RtspTransport>, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 impl Config {
@@ -82,12 +94,17 @@ impl Config {
         }
     }
 
-    pub fn streams(&self) -> Vec<StreamSpec> {
+    /// The listed streams. One without `transport` gets `rtsp_transport`.
+    pub fn streams(&self, rtsp_transport: RtspTransport) -> Result<Vec<StreamSpec>> {
         self.streams
             .iter()
-            .map(|entry| match &entry.name {
-                Some(name) => StreamSpec::new(name, &entry.url),
-                None => StreamSpec::from_url(&entry.url),
+            .map(|entry| {
+                crate::stream_spec(
+                    &entry.url,
+                    entry.name.as_deref(),
+                    entry.transport,
+                    rtsp_transport,
+                )
             })
             .collect()
     }
@@ -161,6 +178,7 @@ mod tests {
             [[streams]]
             name = "lobby"
             url = "rtsp://admin:pw@10.0.0.5/live"
+            transport = "udp"
 
             [[streams]]
             url = "rtsp://viewer:pw@10.0.0.6:8554/main"
@@ -178,11 +196,13 @@ mod tests {
             }
         );
 
-        let streams = config.streams();
+        let streams = config.streams(RtspTransport::Tcp).unwrap();
         let names: Vec<_> = streams.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["lobby", "rtsp://10.0.0.6:8554/main"]);
         assert_eq!(streams[0].url, "rtsp://admin:pw@10.0.0.5/live");
         assert_eq!(streams[0].id.as_str(), "rtsp://10.0.0.5/live");
+        let transports: Vec<_> = streams.iter().map(|s| s.transport).collect();
+        assert_eq!(transports, [RtspTransport::Udp, RtspTransport::Tcp]);
     }
 
     #[test]
@@ -190,7 +210,41 @@ mod tests {
         let config = parse("");
         assert_eq!(config, Config::default());
         assert_eq!(config.thresholds(), Thresholds::default());
-        assert!(config.streams().is_empty());
+        assert!(config.streams(RtspTransport::Tcp).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stream_without_a_transport_gets_the_default() {
+        let config = parse(
+            "[[streams]]\nurl = \"rtsp://cam/a\"\ntransport = \"tcp\"\n\
+             [[streams]]\nurl = \"rtsp://cam/b\"",
+        );
+        let transports: Vec<_> = config
+            .streams(RtspTransport::Udp)
+            .unwrap()
+            .iter()
+            .map(|s| s.transport)
+            .collect();
+        assert_eq!(transports, [RtspTransport::Tcp, RtspTransport::Udp]);
+    }
+
+    #[test]
+    fn a_transport_is_tcp_or_udp_and_only_for_rtsp() {
+        let shown = load_error(
+            "transport",
+            "[[streams]]\nurl = \"rtsp://cam/live\"\ntransport = \"quic\"\n",
+        );
+        assert_eq!(
+            shown,
+            "line 3, column 13: RTSP transport must be tcp or udp"
+        );
+
+        let config = parse("[[streams]]\nurl = \"rtp://239.1.1.1:5004\"\ntransport = \"udp\"");
+        let error = config.streams(RtspTransport::Tcp).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rtp://239.1.1.1:5004: only rtsp:// streams take a transport"
+        );
     }
 
     #[test]
