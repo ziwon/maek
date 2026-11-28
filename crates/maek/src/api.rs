@@ -383,22 +383,17 @@ enum Latest {
 impl<'a> StreamView<'a> {
     fn of(stream: &'a StreamState) -> Self {
         let paused = stream.health == Health::Paused;
-        // A paused or resumed stream keeps the observation from before its
-        // pause, which no longer describes it.
-        let latest = stream
-            .latest()
-            .filter(|_| !matches!(stream.health, Health::Paused | Health::Unknown))
-            .map(|&observation| match observation {
-                Observation::Measured(sample) => Latest::Measured {
-                    bitrate_kbps: sample.bitrate_kbps,
-                    loss_pct: sample.loss_pct,
-                    jitter_ms: sample.jitter_ms,
-                    fps: sample.fps,
-                },
-                failed => Latest::Failed {
-                    reason: crate::detail(failed),
-                },
-            });
+        let latest = crate::current(stream).map(|&observation| match observation {
+            Observation::Measured(sample) => Latest::Measured {
+                bitrate_kbps: sample.bitrate_kbps,
+                loss_pct: sample.loss_pct,
+                jitter_ms: sample.jitter_ms,
+                fps: sample.fps,
+            },
+            failed => Latest::Failed {
+                reason: crate::detail(failed),
+            },
+        });
         Self {
             id: stream.spec.id.as_str(),
             name: &stream.spec.name,

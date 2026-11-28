@@ -116,15 +116,9 @@ pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
     }
 }
 
-/// The observation that describes the stream now. A paused stream has none,
-/// because nothing measures it.
-fn current(stream: &StreamState) -> Option<&Observation> {
-    stream.latest().filter(|_| stream.health != Health::Paused)
-}
-
 /// Why the stream's current observation has no measurement, if it has none.
 pub fn reason(stream: &StreamState) -> Option<String> {
-    match current(stream)? {
+    match crate::current(stream)? {
         Observation::Measured(_) => None,
         Observation::Unmeasured(reason) => Some(reason.to_string()),
         Observation::Unreachable(reason) => Some(reason.to_string()),
@@ -173,7 +167,7 @@ impl Metric {
     }
 
     pub fn latest(&self, stream: &StreamState) -> Option<f64> {
-        current(stream).and_then(|observation| self.of(observation))
+        crate::current(stream).and_then(|observation| self.of(observation))
     }
 
     pub fn show(&self, value: Option<f64>) -> String {

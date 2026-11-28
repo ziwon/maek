@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use maek_core::health::Health;
 use maek_core::model::{Observation, StreamSpec};
-use maek_core::monitor::{Cause, Monitor, Transition};
+use maek_core::monitor::{Cause, Monitor, StreamState, Transition};
 use maek_proto::url::{Scheme, StreamUrl, redact};
 
 use crate::api::Requests;
@@ -169,6 +169,15 @@ fn health_name(health: Health) -> &'static str {
         Health::Down => "down",
         Health::Paused => "paused",
     }
+}
+
+/// The observation that describes the stream now. Only a health that came
+/// from an observation has one: a paused stream is not measured, and a
+/// resumed one keeps the observation from before its pause.
+fn current(stream: &StreamState) -> Option<&Observation> {
+    stream
+        .latest()
+        .filter(|_| !matches!(stream.health, Health::Paused | Health::Unknown))
 }
 
 fn cause(cause: Cause) -> String {
