@@ -52,6 +52,7 @@ struct Tui {
     zone: TimeZone,
     theme: Theme,
     width: u16,
+    height: u16,
     client: Client,
     requests: Requests,
     history: HistoryWriter,
@@ -67,7 +68,11 @@ impl Tui {
     }
 
     fn with(specs: impl IntoIterator<Item = StreamSpec>) -> Self {
-        let monitor = Monitor::new(specs, Thresholds::default());
+        Self::limited(specs, Thresholds::default())
+    }
+
+    fn limited(specs: impl IntoIterator<Item = StreamSpec>, limits: Thresholds) -> Self {
+        let monitor = Monitor::new(specs, limits);
         let specs: Vec<StreamSpec> = monitor.streams().iter().map(|s| s.spec.clone()).collect();
         let (client, requests) = api::connect();
         Self {
@@ -77,6 +82,7 @@ impl Tui {
             zone: SEOUL,
             theme: Theme::new(true),
             width: 120,
+            height: 24,
             client,
             requests,
             history: HistoryWriter::start(Target::Off, noon()),
@@ -181,7 +187,7 @@ impl Tui {
     }
 
     fn buffer(&self, now: SystemTime) -> Buffer {
-        let mut terminal = Terminal::new(TestBackend::new(self.width, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(self.width, self.height)).unwrap();
         terminal
             .draw(|frame| draw(frame, &self.monitor, &self.ui, now, &self.zone, self.theme))
             .unwrap();
@@ -192,8 +198,14 @@ impl Tui {
         lines(&self.buffer(now))
     }
 
-    /// The rows drawn in reverse video.
+    /// The rows that start with the selection bar.
     fn selected(&self, now: SystemTime) -> Vec<String> {
+        let screen = self.screen(now).into_iter();
+        screen.filter(|line| line.starts_with('▌')).collect()
+    }
+
+    /// The rows drawn in reverse video.
+    fn reversed(&self, now: SystemTime) -> Vec<String> {
         let buffer = self.buffer(now);
         lines(&buffer)
             .into_iter()
@@ -221,34 +233,57 @@ fn line<'a>(lines: &'a [String], needle: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no line with {needle:?} in {lines:#?}"))
 }
 
-/// The cells under `title` in the streams table, `width` wide, one per row.
-fn column(lines: &[String], title: &str, width: usize) -> Vec<String> {
+/// The header of the table whose first title is `first_title`, and the rows
+/// under it down to the first blank line.
+fn table<'a>(lines: &'a [String], first_title: &str) -> (&'a str, &'a [String]) {
     let header = lines
         .iter()
-        .position(|line| line.starts_with("STATE") && line.contains(title))
-        .unwrap_or_else(|| panic!("no streams header in {lines:#?}"));
-    let start = lines[header].find(title).unwrap();
-    lines[header + 1..lines.len() - 1]
-        .iter()
-        .map(|line| {
-            let cell: String = line.chars().skip(start).take(width).collect();
-            cell.trim_end().to_owned()
+        .position(|line| line.trim_start().starts_with(first_title))
+        .unwrap_or_else(|| panic!("no {first_title} header in {lines:#?}"));
+    let rows = &lines[header + 1..];
+    let end = rows.iter().position(|row| row.trim().is_empty());
+    (&lines[header], &rows[..end.unwrap_or(rows.len())])
+}
+
+/// The cells of the streams table that start where `title` starts, `width`
+/// wide, one per row.
+fn column(lines: &[String], title: &str, width: usize) -> Vec<String> {
+    cells(lines, title, |start, _| start..start + width)
+}
+
+/// The cells of the streams table that end where `title` ends, `width` wide,
+/// one per row.
+fn figures(lines: &[String], title: &str, width: usize) -> Vec<String> {
+    cells(lines, title, |_, end| end - width..end)
+}
+
+fn cells(
+    lines: &[String],
+    title: &str,
+    span: impl Fn(usize, usize) -> std::ops::Range<usize>,
+) -> Vec<String> {
+    let (header, rows) = table(lines, "NAME");
+    let start = header
+        .find(title)
+        .unwrap_or_else(|| panic!("no {title} in {header}"));
+    let cells = span(start, start + title.len());
+    rows.iter()
+        .map(|row| {
+            let cell: String = row.chars().skip(cells.start).take(cells.len()).collect();
+            cell.trim().to_owned()
         })
-        .filter(|cell| !cell.is_empty())
         .collect()
 }
 
-/// The rows below the header that starts with `first_title`, with runs of
-/// spaces collapsed.
+/// The rows under the header whose first title is `first_title`, without
+/// the selection bar and with runs of spaces collapsed.
 fn rows(lines: &[String], first_title: &str) -> Vec<String> {
-    let header = lines
-        .iter()
-        .position(|line| line.starts_with(first_title))
-        .unwrap_or_else(|| panic!("no {first_title} header in {lines:#?}"));
-    lines[header + 1..lines.len() - 1]
-        .iter()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|row| !row.is_empty())
+    let (_, rows) = table(lines, first_title);
+    rows.iter()
+        .map(|row| {
+            let words = row.trim_start_matches('▌').split_whitespace();
+            words.collect::<Vec<_>>().join(" ")
+        })
         .collect()
 }
 
@@ -289,17 +324,25 @@ fn streams_view_renders_every_kind_of_row() {
     assert!(line(&screen, "garage").contains("? unknown"));
 }
 
-/// The streams `--demo` simulates, measured as the M9 mock-up shows them:
-/// studio-feed down by loss, lobby degraded, the rest healthy.
+/// The streams `--demo` simulates.
+const SITE: [(&str, &str); 6] = [
+    ("lobby", "rtsp://demo.invalid/lobby"),
+    ("parking-north", "rtsp://demo.invalid/parking/north"),
+    ("parking-south", "rtsp://demo.invalid/parking/south"),
+    ("loading-dock", "rtsp://demo.invalid/dock"),
+    ("server-room", "rtsp://demo.invalid/server-room"),
+    ("studio-feed", "rtp://239.1.1.1:5004"),
+];
+
+/// [`SITE`] measured 12 s ago as the M9 mock-up shows it: studio-feed down
+/// by loss, lobby degraded, the rest healthy.
 fn site() -> Tui {
-    let mut tui = Tui::new(&[
-        ("lobby", "rtsp://demo.invalid/lobby"),
-        ("parking-north", "rtsp://demo.invalid/parking/north"),
-        ("parking-south", "rtsp://demo.invalid/parking/south"),
-        ("loading-dock", "rtsp://demo.invalid/dock"),
-        ("server-room", "rtsp://demo.invalid/server-room"),
-        ("studio-feed", "rtp://239.1.1.1:5004"),
-    ]);
+    let mut tui = Tui::new(&SITE);
+    measure_site(&mut tui);
+    tui
+}
+
+fn measure_site(tui: &mut Tui) {
     for (name, kbps, loss) in [
         ("lobby", 1211.0, 3.9),
         ("parking-north", 3494.0, 0.0),
@@ -310,7 +353,6 @@ fn site() -> Tui {
     ] {
         tui.observe(name, measured(kbps, loss), before(12));
     }
-    tui
 }
 
 #[test]
@@ -422,7 +464,7 @@ fn for_column_shows_time_in_current_health() {
         ((4 * 24 + 3) * 3600, "4d03h"),
     ] {
         let screen = tui.screen(start + Duration::from_secs(elapsed));
-        assert_eq!(column(&screen, "FOR", 8), [expected, "—", "—"]);
+        assert_eq!(figures(&screen, "FOR", 6), [expected, "—", "—"]);
     }
 }
 
@@ -451,7 +493,7 @@ fn trend_scales_to_the_peak_and_leaves_gaps() {
     );
     tui.observe("lobby", measured(4000.0, 0.0), noon());
     tui.observe("lobby", measured(2000.0, 0.0), noon());
-    assert_eq!(column(&tui.screen(noon()), "TREND", 20)[0], "▃ █▅");
+    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "▃ █▅");
 }
 
 #[test]
@@ -460,7 +502,7 @@ fn trend_shows_only_the_most_recent_observations() {
     for _ in 0..25 {
         tui.observe("lobby", measured(1000.0, 0.0), noon());
     }
-    assert_eq!(column(&tui.screen(noon()), "TREND", 20)[0], "█".repeat(20));
+    assert_eq!(column(&tui.screen(noon()), "TREND", 16)[0], "█".repeat(16));
 }
 
 #[test]
@@ -621,7 +663,7 @@ fn s_cycles_the_sort_order_and_the_tab_line_names_it() {
             "{}",
             screen[2]
         );
-        assert_eq!(column(&screen, "NAME", 18), names, "sorted by {sort}");
+        assert_eq!(column(&screen, "NAME", 5), names, "sorted by {sort}");
         let _ = tui.type_keys("s");
     }
 }
@@ -655,7 +697,7 @@ fn selection_follows_the_stream_when_the_order_changes() {
         noon(),
     );
     let screen = tui.screen(noon());
-    assert_eq!(column(&screen, "NAME", 18), ["garage", "dock", "lobby"]);
+    assert_eq!(column(&screen, "NAME", 6), ["garage", "dock", "lobby"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
@@ -1030,6 +1072,7 @@ const ADD_HINT: &str = "   enter add   esc cancel";
 #[test]
 fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
     let mut tui = Tui::cameras();
+    tui.width = 140;
     let _ = tui.type_keys("a");
     assert_eq!(bottom(&tui), format!(" add stream: {ADD_HINT}"));
     assert!(
@@ -1046,10 +1089,10 @@ fn a_opens_the_add_line_and_enter_adds_and_selects_the_stream() {
     assert!(screen[0].contains("4 streams"), "{}", screen[0]);
     assert!(bottom(&tui).starts_with(" q quit"));
     assert_eq!(
-        column(&screen, "NAME", 18),
+        column(&screen, "NAME", 11),
         ["lobby", "dock", "garage", "studio quad"]
     );
-    assert_eq!(column(&screen, "FOR", 8), ["—", "—", "—", "0s"]);
+    assert_eq!(figures(&screen, "FOR", 6), ["—", "—", "—", "0s"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1
@@ -1294,7 +1337,7 @@ fn d_asks_before_removing_the_selected_stream() {
     let _ = tui.type_keys("y");
     let screen = tui.screen(noon());
     assert!(screen[0].contains("2 streams"), "{}", screen[0]);
-    assert_eq!(column(&screen, "NAME", 18), ["lobby", "garage"]);
+    assert_eq!(column(&screen, "NAME", 6), ["lobby", "garage"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
@@ -1345,12 +1388,15 @@ fn p_pauses_the_selected_stream_until_p_resumes_it() {
         screen[0]
     );
     assert!(line(&screen, "dock").contains("⏸ paused"));
-    assert_eq!(column(&screen, "FOR", 8), ["2m", "1m", "2m"]);
-    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 5)] {
-        assert_eq!(column(&screen, title, width)[1], "—", "{title}");
+    assert_eq!(figures(&screen, "FOR", 6), ["2m", "1m", "2m"]);
+    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
+        assert_eq!(figures(&screen, title, width)[1], "—", "{title}");
     }
     assert_eq!(column(&screen, "INFO", 20)[1], "rtsp://cam-2/live");
-    let header = screen.iter().position(|l| l.starts_with("STATE")).unwrap();
+    let header = screen
+        .iter()
+        .position(|l| l.starts_with("   NAME"))
+        .unwrap();
     let name_x = screen[header].find("NAME").unwrap() as u16;
     let y = screen.iter().position(|l| l.contains("dock")).unwrap() as u16;
     assert_eq!(buffer[(name_x, y)].fg, Color::DarkGray);
@@ -1395,13 +1441,13 @@ fn a_resumed_stream_shows_no_values_until_it_is_observed_again() {
 
     let screen = tui.screen(noon());
     assert!(line(&screen, "dock").contains("? unknown"));
-    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 5)] {
-        assert_eq!(column(&screen, title, width)[1], "—", "{title}");
+    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
+        assert_eq!(figures(&screen, title, width)[1], "—", "{title}");
     }
 
     tui.observe("dock", sample(900.0, 0.0, Some(30.0)), noon());
     let screen = tui.screen(noon());
-    assert_eq!(column(&screen, "BITRATE", 10)[1], "900 kbps");
+    assert_eq!(figures(&screen, "BITRATE", 10)[1], "900 kbps");
 }
 
 #[test]
@@ -1441,7 +1487,7 @@ fn health_sort_lists_paused_streams_after_healthy_ones() {
     );
     let _ = tui.type_keys("ps");
     assert_eq!(
-        column(&tui.screen(noon()), "NAME", 18),
+        column(&tui.screen(noon()), "NAME", 8),
         ["basement", "yard", "attic"]
     );
 }
@@ -1469,7 +1515,7 @@ fn the_selection_stays_on_its_stream_while_the_api_changes_streams() {
         204
     );
     let screen = tui.screen(noon());
-    assert_eq!(column(&screen, "NAME", 18), ["dock", "garage", "yard"]);
+    assert_eq!(column(&screen, "NAME", 6), ["dock", "garage", "yard"]);
     let selected = tui.selected(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
@@ -1567,7 +1613,7 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
             "garage 0s 0 0s 0 0s 0 —",
         ]
     );
-    let selected = tui.selected(noon());
+    let selected = tui.reversed(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("lobby"),
         "{selected:?}"
@@ -1582,7 +1628,7 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
 
     let _ = tui.type_keys("1sk4");
     assert_eq!(names(&tui.screen(noon())), ["dock", "garage", "lobby"]);
-    let selected = tui.selected(noon());
+    let selected = tui.reversed(noon());
     assert!(
         selected.len() == 1 && selected[0].contains("garage"),
         "{selected:?}"
@@ -1763,5 +1809,318 @@ fn an_alert_notice_clears_once_an_alert_to_that_webhook_is_delivered() {
     assert_eq!(
         tui.screen(noon())[22].trim_end(),
         " alert to http://127.0.0.1:5669 failed: no answer within 5 s (2 failed)"
+    );
+}
+
+/// The style of each cell from `x` on in row `y` that draws something.
+fn styles(buffer: &Buffer, y: u16, x: u16) -> Vec<(Color, Modifier)> {
+    (x..buffer.area.width)
+        .map(|x| &buffer[(x, y)])
+        .filter(|cell| !cell.symbol().trim().is_empty())
+        .map(|cell| (cell.fg, cell.modifier))
+        .collect()
+}
+
+/// The line of the table row that names `name`.
+fn row_of(screen: &[String], name: &str) -> u16 {
+    let named = |line: &String| {
+        let rest: String = line.chars().skip(3).collect();
+        rest.starts_with(&format!("{name} "))
+    };
+    screen.iter().position(named).unwrap() as u16
+}
+
+#[test]
+fn the_streams_table_puts_numbers_right_and_space_between_its_column_groups() {
+    let mut tui = site();
+    tui.width = 108;
+    let _ = tui.type_keys("sk");
+    let screen = tui.screen(noon());
+    let rows: Vec<&str> = screen[4..7].iter().map(|line| line.trim_end()).collect();
+    assert_eq!(
+        rows,
+        [
+            "   NAME           STATE            FOR       BITRATE    LOSS             JITTER  FPS    TREND",
+            "▌  studio-feed    ✖ down           12s     1008 kbps   13.3% ████████    2.5 ms   30    █",
+            "   lobby          ▲ degraded       12s     1211 kbps    3.9% ███░░░░░    2.5 ms   30    █",
+        ]
+    );
+}
+
+#[test]
+fn healthy_rows_recede_and_problem_rows_take_the_colour_of_their_health() {
+    let mut tui = Tui::new(&[SITE.as_slice(), &[("attic", "rtsp://cam-a/live")]].concat());
+    measure_site(&mut tui);
+    tui.observe(
+        "parking-north",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        noon(),
+    );
+    let _ = tui.type_keys("jjjjpjj");
+    let buffer = tui.buffer(noon());
+    let screen = lines(&buffer);
+    assert!(line(&screen, "attic").contains("? unknown"));
+    for (name, style) in [
+        ("lobby", (Color::Yellow, Modifier::empty())),
+        ("parking-north", (Color::Magenta, Modifier::empty())),
+        ("parking-south", (Color::Reset, Modifier::DIM)),
+        ("loading-dock", (Color::Reset, Modifier::DIM)),
+        ("server-room", (Color::DarkGray, Modifier::empty())),
+        ("studio-feed", (Color::Red, Modifier::empty())),
+    ] {
+        let cells = styles(&buffer, row_of(&screen, name), 3);
+        assert!(cells.iter().all(|&cell| cell == style), "{name}: {cells:?}");
+    }
+}
+
+#[test]
+fn the_selected_row_has_a_bar_and_a_bold_name_in_the_colour_of_its_health() {
+    let mut tui = site();
+    for (keys, name, color, rest) in [
+        ("", "lobby", Color::Yellow, Modifier::empty()),
+        ("j", "parking-north", Color::Reset, Modifier::DIM),
+        ("jjjj", "studio-feed", Color::Red, Modifier::empty()),
+    ] {
+        let _ = tui.type_keys(keys);
+        let buffer = tui.buffer(noon());
+        let screen = lines(&buffer);
+        assert_eq!(tui.selected(noon()).len(), 1);
+        let y = row_of(&screen, name);
+        assert_eq!(buffer[(0, y)].symbol(), "▌", "{name}");
+        assert_eq!(buffer[(0, y)].fg, Color::Cyan, "{name}");
+        let name_end = 3 + name.len() as u16;
+        for x in 3..name_end {
+            assert_eq!(
+                (buffer[(x, y)].fg, buffer[(x, y)].modifier),
+                (color, Modifier::BOLD)
+            );
+        }
+        let others = styles(&buffer, y, name_end);
+        assert!(
+            others.iter().all(|&cell| cell == (color, rest)),
+            "{others:?}"
+        );
+        let reversed = (0..24)
+            .any(|y| (0..tui.width).any(|x| buffer[(x, y)].modifier.contains(Modifier::REVERSED)));
+        assert!(!reversed);
+    }
+}
+
+/// The loss bar's eight cells in the row of `name`.
+fn loss_bar(screen: &[String], name: &str) -> String {
+    let (header, _) = table(screen, "NAME");
+    let start = header.find("LOSS").unwrap() + "LOSS".len() + 1;
+    let row = &screen[usize::from(row_of(screen, name))];
+    row.chars().skip(start).take(8).collect()
+}
+
+#[test]
+fn the_loss_bar_fills_at_the_down_threshold_so_a_full_bar_means_down_by_loss() {
+    let specs = || {
+        ["zero", "half", "edge", "over", "gone"]
+            .map(|name| StreamSpec::new(name, format!("rtsp://{name}/live")))
+    };
+    for (limits, half, edge, over) in [
+        (Thresholds::default(), 5.0, 10.0, 10.5),
+        (
+            Thresholds {
+                loss_down_pct: 20.0,
+                ..Thresholds::default()
+            },
+            10.0,
+            20.0,
+            21.0,
+        ),
+    ] {
+        let mut tui = Tui::limited(specs(), limits);
+        tui.observe("zero", measured(900.0, 0.0), noon());
+        tui.observe("half", measured(900.0, half), noon());
+        tui.observe("edge", measured(900.0, edge), noon());
+        tui.observe("over", measured(900.0, over), noon());
+        tui.observe(
+            "gone",
+            Observation::Unreachable(Unreachable::Timeout),
+            noon(),
+        );
+        let buffer = tui.buffer(noon());
+        let screen = lines(&buffer);
+        for (name, bar) in [
+            ("zero", "░░░░░░░░"),
+            ("half", "████░░░░"),
+            ("edge", "███████░"),
+            ("over", "████████"),
+            ("gone", "        "),
+        ] {
+            assert_eq!(loss_bar(&screen, name), bar, "{name} under {limits:?}");
+        }
+        assert!(line(&screen, "edge").contains("▲ degraded"));
+        assert!(line(&screen, "over").contains("✖ down"));
+        let x = screen[usize::from(row_of(&screen, "over"))]
+            .find('█')
+            .unwrap();
+        let x = screen[usize::from(row_of(&screen, "over"))][..x]
+            .chars()
+            .count();
+        assert_eq!(buffer[(x as u16, row_of(&screen, "over"))].fg, Color::Red);
+    }
+}
+
+/// The strip's title and charts, if the screen shows the strip.
+fn strip(screen: &[String]) -> Option<(String, String)> {
+    let (_, rows) = table(screen, "NAME");
+    let header = screen.iter().position(|line| line.starts_with("   NAME"))?;
+    let after = header + 1 + rows.len();
+    let rule = screen.get(after + 1)?;
+    rule.starts_with(" ─").then(|| {
+        let line = |at: usize| screen[at].trim_end().to_owned();
+        (line(after + 2), line(after + 3))
+    })
+}
+
+#[test]
+fn a_strip_under_the_table_shows_the_selected_stream_while_the_table_keeps_its_rows() {
+    let mut tui = site();
+    tui.width = 108;
+    let (title, charts) = strip(&tui.screen(noon())).unwrap();
+    assert!(
+        title.starts_with(" lobby  rtsp://demo.invalid/lobby "),
+        "{title}"
+    );
+    assert!(title.ends_with(" degraded for 12s"), "{title}");
+    assert_eq!(title.chars().count(), 107);
+    assert_eq!(
+        charts,
+        format!(
+            "   bitrate █{0} 1211 kbps     loss █{0} 3.9%      jitter █{0} 2.5 ms",
+            " ".repeat(15)
+        )
+    );
+    let _ = tui.type_keys("jjjjj");
+    let (title, _) = strip(&tui.screen(noon())).unwrap();
+    assert!(
+        title.starts_with(" studio-feed  rtp://239.1.1.1:5004 "),
+        "{title}"
+    );
+    assert!(title.ends_with(" down for 12s"), "{title}");
+
+    // Six rows need a header, the rows and the strip: 11 lines of body.
+    for (height, shown) in [(17, true), (16, false)] {
+        tui.height = height;
+        let screen = tui.screen(noon());
+        assert_eq!(strip(&screen).is_some(), shown, "{screen:#?}");
+        assert_eq!(table(&screen, "NAME").1.len(), 6);
+    }
+    tui.height = 24;
+    let _ = tui.type_keys("2");
+    assert!(!tui.screen(noon()).concat().contains("down for"));
+}
+
+#[test]
+fn the_strip_gives_way_when_a_long_table_would_keep_fewer_than_ten_rows() {
+    let mut tui = Tui::with(
+        (0..30).map(|i| StreamSpec::new(format!("cam-{i:02}"), format!("rtsp://cam-{i}/live"))),
+    );
+    for (height, shown, rows) in [(21, true, 10), (20, false, 13)] {
+        tui.height = height;
+        let screen = tui.screen(noon());
+        assert_eq!(strip(&screen).is_some(), shown, "at {height}");
+        assert_eq!(table(&screen, "NAME").1.len(), rows, "at {height}");
+    }
+}
+
+#[test]
+fn a_stream_without_a_value_shows_a_dash_and_no_loss_bar() {
+    let mut tui = site();
+    tui.observe(
+        "lobby",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        noon(),
+    );
+    let screen = tui.screen(noon());
+    for (title, width) in [("BITRATE", 10), ("LOSS", 6), ("JITTER", 8), ("FPS", 3)] {
+        assert_eq!(figures(&screen, title, width)[0], "—", "{title}");
+    }
+    assert_eq!(loss_bar(&screen, "lobby"), "        ");
+    assert!(line(&screen, "lobby").contains("◌ unmeasured"));
+    assert_eq!(column(&screen, "INFO", 20)[0], "no packets");
+    let (title, charts) = strip(&screen).unwrap();
+    assert!(title.contains("rtsp://demo.invalid/lobby  no packets "));
+    let words: Vec<&str> = charts.split_whitespace().collect();
+    assert_eq!(
+        words,
+        ["bitrate", "█", "—", "loss", "█", "—", "jitter", "█", "—"]
+    );
+}
+
+#[test]
+fn narrow_terminals_drop_whole_columns_in_order() {
+    let mut tui = site();
+    for (width, titles) in [
+        (140, "NAME STATE FOR BITRATE LOSS JITTER FPS TREND INFO"),
+        (108, "NAME STATE FOR BITRATE LOSS JITTER FPS TREND"),
+        (96, "NAME STATE FOR BITRATE LOSS JITTER FPS"),
+        (84, "NAME STATE FOR BITRATE LOSS JITTER FPS"),
+        (72, "NAME STATE FOR BITRATE LOSS JITTER"),
+        (64, "NAME STATE FOR BITRATE LOSS"),
+    ] {
+        tui.width = width;
+        let screen = tui.screen(noon());
+        let (header, rows) = table(&screen, "NAME");
+        let shown: Vec<&str> = header.split_whitespace().collect();
+        assert_eq!(shown.join(" "), titles, "at {width}");
+        let bar = rows.iter().any(|row| row.contains('░'));
+        assert_eq!(bar, width > 84, "loss bar at {width}");
+        for row in rows {
+            assert!(row.trim_end().chars().count() < usize::from(width), "{row}");
+            assert!(!row.contains('…') || width == 140, "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_long_name_ends_in_an_ellipsis_and_the_strip_shows_it_whole() {
+    let long = "warehouse-east-loading-dock-camera-07";
+    let mut tui = Tui::new(&[(long, "rtsp://cam-7/live"), ("gate", "rtsp://cam-8/live")]);
+    tui.width = 108;
+    let screen = tui.screen(noon());
+    let (header, rows) = table(&screen, "NAME");
+    assert_eq!(header.find("STATE"), Some(3 + 24 + 2));
+    assert!(
+        rows[0].starts_with("▌  warehouse-east-loading-…  ? unknown"),
+        "{}",
+        rows[0]
+    );
+    assert!(
+        rows[1].starts_with("   gate                      ? unknown"),
+        "{}",
+        rows[1]
+    );
+    let (title, _) = strip(&screen).unwrap();
+    assert!(
+        title.starts_with(&format!(" {long}  rtsp://cam-7/live ")),
+        "{title}"
+    );
+}
+
+#[test]
+fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
+    let mut tui = Tui::with(
+        (0..100).map(|i| StreamSpec::new(format!("cam-{i:03}"), format!("rtsp://cam-{i}/live"))),
+    );
+    assert!(tui.screen(noon())[0].contains(" 100 streams   100 unknown "));
+    let _ = tui.type_keys(&"j".repeat(60));
+    let screen = tui.screen(noon());
+    let names: Vec<String> = rows(&screen, "NAME")
+        .iter()
+        .map(|row| row.split(' ').next().unwrap().to_owned())
+        .collect();
+    let expected: Vec<String> = (48..=60).map(|i| format!("cam-{i:03}")).collect();
+    assert_eq!(names, expected);
+    assert!(tui.selected(noon())[0].starts_with("▌  cam-060 "));
+    assert!(
+        strip(&screen)
+            .unwrap()
+            .0
+            .starts_with(" cam-060  rtsp://cam-60/live ")
     );
 }

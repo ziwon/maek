@@ -104,6 +104,11 @@ impl Monitor {
         &self.streams
     }
 
+    /// The limits that classify every observation.
+    pub fn thresholds(&self) -> &Thresholds {
+        &self.thresholds
+    }
+
     /// The last 1000 health changes across all streams, in recording order.
     pub fn transitions(&self) -> &VecDeque<Transition> {
         &self.log.recent

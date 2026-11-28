@@ -11,7 +11,7 @@ use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::Theme;
 use super::{VIEWS, View};
@@ -209,6 +209,45 @@ pub fn notices(trouble: &Trouble, theme: Theme) -> Vec<Line<'static>> {
 /// Context for the current view, at the right end of the tab line.
 pub fn note(text: String, theme: Theme) -> Line<'static> {
     Line::from(Span::styled(format!("{text} "), theme.dim())).right_aligned()
+}
+
+/// `text` in at most `width` cells, ending in `…` when it is cut.
+pub fn fit(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut fitted = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let cell = c.width().unwrap_or(0);
+        if used + cell + 1 > width {
+            break;
+        }
+        fitted.push(c);
+        used += cell;
+    }
+    if width > 0 {
+        fitted.push('…');
+    }
+    fitted
+}
+
+/// `spans` in at most `width` cells, the first one that does not fit cut
+/// with `…` and the rest left out.
+pub fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let mut line = Line::default();
+    let mut room = width;
+    for span in spans {
+        if span.width() > room {
+            if room > 0 {
+                line.push_span(Span::styled(fit(&span.content, room), span.style));
+            }
+            break;
+        }
+        room -= span.width();
+        line.push_span(span);
+    }
+    line
 }
 
 /// How long a stream has held its health: `12s`, `3m`, `2h05m`, `4d03h`.

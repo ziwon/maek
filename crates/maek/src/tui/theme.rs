@@ -40,6 +40,17 @@ impl Theme {
         }
     }
 
+    /// The selected row's name, over the style of its row.
+    pub fn selected(self, row: Style) -> Style {
+        row.remove_modifier(Modifier::DIM)
+            .add_modifier(Modifier::BOLD)
+    }
+
+    /// The bar that marks the selected row.
+    pub fn accent(self) -> Style {
+        self.fg(Color::Cyan)
+    }
+
     /// The active tab.
     pub fn active(self) -> Style {
         Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
@@ -52,6 +63,11 @@ impl Theme {
         } else {
             self.strong()
         }
+    }
+
+    /// A risk the user chose to take, such as accepting any certificate.
+    pub fn warning(self) -> Style {
+        self.fg(Color::Yellow)
     }
 
     fn fg(self, color: Color) -> Style {

@@ -7,6 +7,7 @@ mod events;
 mod history;
 mod prompt;
 mod streams;
+mod table;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -389,7 +390,7 @@ fn draw(
         View::Streams => {
             let note = chrome::note(format!("by {}", ui.sort.label()), theme);
             frame.render_widget(note, tabs);
-            streams::render(frame, body, monitor, ui.selected, ui.sort, now);
+            streams::render(frame, body, monitor, ui.selected, ui.sort, now, theme);
         }
         View::Detail => {
             if let Some(stream) = monitor.streams().get(ui.selected) {
