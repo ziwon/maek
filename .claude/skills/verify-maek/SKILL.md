@@ -1,0 +1,69 @@
+---
+name: verify-maek
+description: Drive the real maek binary (the RTSP/RTP stream monitor's TUI and --headless CLI) the way a user does, and capture proof. It builds with the right toolchain, isolates the user's camera config, starts fake RTSP cameras and RTP senders, runs the TUI in a private tmux server, and records evidence. Use when verifying any change to maek's CLI, TUI, config file, health classification, or the rtsp:// and rtp:// collectors, or when asked to run, demo, or screenshot maek.
+---
+
+# Verify maek
+
+maek is a terminal `top` for RTSP/RTP streams. Users touch it through one binary, `target/debug/maek`, in two forms:
+
+- **TUI** (default): a full-screen table rendered with ratatui. Primary surface.
+- **Headless** (`--headless`): one plain line per observation, `<name> <health> <detail>`.
+
+Its inputs are URLs (`rtsp://`, `rtp://`), a TOML config file, and `--demo` (simulated streams, no network). The library crates (`maek-proto`, `maek-core`) have no user surface. `cargo test --workspace` covers them, not this skill.
+
+Every command below runs from the repo root through `.claude/skills/verify-maek/scripts/maekctl`, called `maekctl` here and in `features/`. Shell state may not persist between tool calls, so write the full path each time, or put `M=.claude/skills/verify-maek/scripts/maekctl;` at the start of each command line.
+
+## Launch
+
+1. `maekctl new` creates `target/verify/<run-id>/` with `scratch/` and `evidence/`, and makes it the current run. A second run in the same checkout at the same time must set `MAEK_RUN=<run-id>` on every command.
+2. `maekctl build` runs `cargo build -p maek` with a cargo of version 1.85 or later. It prefers `~/.cargo/bin/cargo`, because `/usr/bin/cargo` is 1.75 and cannot build edition 2024. It prints the version and the binary's sha256. A no-op rebuild takes under a second.
+3. Start maek in one of two ways, both isolated (`HOME` and `XDG_CONFIG_HOME` point into `scratch/`):
+   - Headless or one-shot: `maekctl cli LABEL [--lines N] [--secs S] -- <maek args>`. It returns when maek has printed N lines or after S seconds (default 15). Ready means the first line arrived. Teardown is automatic.
+   - TUI: `maekctl tui start -- <maek args>`, then `maekctl tui wait '<n> streams'`. The summary line ` maek  <n> streams …` means the TUI is drawing. Teardown: `maekctl tui keys q`, then `maekctl tui stop`.
+
+There is no server and no data dir. Inputs come from fixtures: `maekctl fixture rtp NAME -- --port P [...]` starts an RTP sender, and `maekctl fixture camera NAME -- --mode MODE` starts a fake RTSP camera on a free port, which `maekctl fixture port NAME` prints. Get free ports from `maekctl port`. Cameras and senders stand in for real devices at the network boundary, which is the only place maek meets the outside world. No real RTSP server is installed here.
+
+Never run `target/debug/maek` directly. With no arguments it reads `~/.config/maek/config.toml`, which holds the user's real camera passwords and makes maek connect to real cameras.
+
+## Doctor
+
+`maekctl doctor` is read-only. It reports the cargo it would use, tmux and python3, whether the binary exists and is newer than every source file (`FAIL stale` means run `maekctl build`), the current run, the config path maek would read under isolation, the TUI state, and each fixture with its pid and arguments. It exits non-zero on a hard failure. Run it first, and again whenever output looks wrong: a stale binary or a fixture that died explains most surprises.
+
+## Drive
+
+- **Headless:** `maekctl cli demo --lines 12 -- --demo --headless --interval 0.2`. Each line is `<name> <health> <detail>`. `<health>` is one of `unknown healthy degraded unmeasured down`. `<detail>` is `bitrate=…kbps loss=…% jitter=…ms[ fps=…]` for a measurement, or the reason text (`no packets`, `credentials required`, `connection failed`, `server answered 404`, …).
+- **One-shot errors:** the same `cli` command. Startup errors print `Error: …` on stderr with exit 1.
+- **TUI:** `maekctl tui start [--size WxH] -- <args>`, `maekctl tui wait REGEX [SECS]`, `maekctl tui keys j|k|Down|Up|q|Escape|C-c`, `maekctl tui capture LABEL`, `maekctl tui selected LABEL`, `maekctl tui status`. Captures include the pane's scrollback, so an `Error:` that maek printed before exiting at startup shows up. Stable handles are the summary line (`<n> streams`, `<k> ● healthy`, `<k> ▲ degraded`, `<k> ◌ unmeasured`, `<k> ✖ down`, `<k> ? unknown`), the header `STATE  NAME  BITRATE  LOSS  JITTER  FPS  TREND  INFO`, stream names in the NAME column, and the help line ` q quit   ↑/↓ select`. The selected row is reverse video, which only the `.ansi` capture shows. `maekctl tui selected LABEL` prints its line number and text.
+- **Config:** `maekctl config NAME <<'EOF' … EOF` writes `scratch/NAME.toml` with mode 600 and prints its absolute path for `-c`. `maekctl config default` writes the file maek reads when given no arguments.
+
+`features/README.md` indexes the feature map. Each feature file holds the exact recipes and expected output.
+
+## Evidence
+
+Everything lands in `target/verify/<run-id>/evidence/`:
+
+- `LABEL.cmd`, `LABEL.stdout`, `LABEL.stderr`, `LABEL.exit` for each `cli` run. Exit `0` means `--lines` was reached, `124` means `--secs` stopped a still-running maek (normal for live monitoring), and `1` means maek failed.
+- `LABEL.txt`, `LABEL.ansi`, `LABEL.status` for each TUI capture, plus `tui.cmd`.
+- `fixture-NAME.cmd` and `fixture-NAME.log` for each fixture. A camera also writes `fixture-NAME.requests.jsonl`, one line per RTSP request maek sent: method, URI, transport, whether its Digest auth verified, and the status the camera answered. The raw `Authorization` header is never logged.
+- `config-NAME.toml`, a copy of each config written.
+
+Proof standards:
+
+- Drive the user path: real CLI flags, real URLs, keystrokes into the real TUI. Never call internal functions or pass flags that a user would not.
+- Capture the action and the result: the `.cmd` file next to `.stdout` or the capture, and a TUI capture before and after each keystroke you are proving.
+- Check the side effect as well as the screen. For rtsp://, the camera's `requests.jsonl` shows what maek actually sent: DESCRIBE, then SETUP of the video track with `interleaved=0-1`, then PLAY, with `digest-ok` on a locked camera. For rtp://, compare the numbers with the sender's arguments (bitrate = rate × (12 + payload) × 8 / 1000 kbps, loss = 100/N % for `--drop-every N`).
+- Credentials must never appear in output: `grep -E 'secret|hunter2' evidence/*.stdout evidence/*.txt` finds nothing. `.cmd` and `config-*.toml` files hold them on purpose. Use only the fixture credentials (`admin:secret`, and `hunter2` as the wrong password), never real ones.
+- `--demo` is the simulator, not a network test. It never proves a collector. Use a fixture for that.
+
+## Cleanup
+
+`maekctl cleanup` kills this run's private tmux server (socket `maek-verify-<run-id>`) and every fixture whose pid file it owns, after checking that the pid is still the fixture script. It deletes `scratch/` and keeps `evidence/`, then lists the evidence files. It never kills by process name. `maekctl fixture stop NAME` stops one fixture early. Run cleanup after every run, failed or not. `cargo clean` deletes `target/` and with it all evidence, so copy anything you need to keep first.
+
+## Helpers
+
+All of them live in `scripts/`. All are executable, and `maekctl` is the only entry point you need.
+
+- `scripts/maekctl` (bash): the commands above. `maekctl --help` lists them.
+- `scripts/rtp_send.py` (stdlib Python, started through `maekctl fixture rtp NAME -- …`): `--port P` (required), `--host` (unicast or multicast group, default 127.0.0.1), `--rate` packets/s (200), `--payload` bytes (1000), `--drop-every N`, `--duration S` (0 = until stopped), `--pt`, `--ssrc`.
+- `scripts/fake_camera.py` (stdlib Python, started through `maekctl fixture camera NAME -- …`): `--mode open|auth|reject|not-found|not-rtsp|no-media|setup-refused|silent`, `--rate` (200), `--payload` (1000), `--frame-every` (8, so fps = rate / 8 = 25), `--drop-every N`, `--session-timeout`. In `auth` mode the account is `admin` / `secret`. The camera's SDP lists audio before video, and it serves `rtsp://127.0.0.1:<port>/<any path>`.

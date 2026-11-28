@@ -1,0 +1,420 @@
+#!/usr/bin/env bash
+# maekctl: drive the real `maek` binary for verification.
+#
+# Every run lives in target/verify/<run-id>/:
+#   scratch/   isolated HOME and XDG_CONFIG_HOME, configs, pid files (cleanup deletes it)
+#   evidence/  command lines, stdout/stderr/exit codes, TUI captures, fixture logs (kept)
+#
+# The run is $MAEK_RUN when set, else the one `maekctl new` last made current.
+# Concurrent runs in one checkout must each set MAEK_RUN.
+set -euo pipefail
+
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPTS/../../../.." && pwd)"
+BIN="$ROOT/target/debug/maek"
+VERIFY="$ROOT/target/verify"
+
+die() { echo "maekctl: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+usage: maekctl <command> [args]
+
+  new                                 create a run, make it current, print its id and paths
+  build                               cargo build -p maek with a Rust >= 1.85 toolchain
+  doctor                              read-only health check of toolchain, binary and run
+  port                                print a 127.0.0.1 port that is free for both TCP and UDP
+  config NAME                         write stdin to scratch/NAME.toml (mode 600), print its path;
+                                      NAME=default writes the file maek reads with no arguments
+  cli LABEL [--lines N] [--secs S] -- MAEK_ARGS...
+                                      run `maek MAEK_ARGS` isolated; keep the first N stdout lines
+                                      (default all) and stop it after S seconds (default 15);
+                                      records evidence/LABEL.{cmd,stdout,stderr,exit}
+  tui start [--size WxH] -- MAEK_ARGS...
+                                      start the TUI in a private tmux server (default 140x24)
+  tui keys KEY...                     tmux send-keys (j, k, Down, Up, q, Escape, C-c)
+  tui wait REGEX [SECS]               wait until the screen matches REGEX (default 10s)
+  tui capture LABEL                   save evidence/LABEL.txt (plain) and LABEL.ansi (with styles)
+  tui selected LABEL                  print the line(s) of capture LABEL drawn in reverse video
+  tui status                          print "running" or "exited <status>"
+  tui stop                            kill the tmux server this run started
+  fixture rtp NAME -- ARGS...         start scripts/rtp_send.py ARGS in the background
+  fixture camera NAME -- ARGS...      start scripts/fake_camera.py ARGS on a free port; prints the port
+  fixture port NAME                   print a camera fixture's port
+  fixture stop NAME                   stop a fixture this run started
+  cleanup                             stop everything this run started, delete scratch, keep evidence
+EOF
+}
+
+# --- run state ---------------------------------------------------------------
+
+run_id() {
+  if [[ -n "${MAEK_RUN:-}" ]]; then echo "$MAEK_RUN"; return; fi
+  [[ -L "$VERIFY/current" ]] || die "no current run; run 'maekctl new' or set MAEK_RUN"
+  basename "$(readlink "$VERIFY/current")"
+}
+
+load_run() {
+  RUN="$(run_id)"
+  RUN_DIR="$VERIFY/$RUN"
+  SCR="$RUN_DIR/scratch"
+  EV="$RUN_DIR/evidence"
+  [[ -d "$SCR" ]] || die "run $RUN has no scratch dir (cleaned up?); run 'maekctl new'"
+  SOCK="maek-verify-$RUN"
+}
+
+tm() { tmux -L "$SOCK" "$@"; }
+
+# Isolation: maek never sees the user's HOME or ~/.config/maek/config.toml,
+# which holds real camera passwords.
+isolated_env() {
+  env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" "$@"
+}
+
+cmd_new() {
+  local id
+  id="$(date +%Y%m%d-%H%M%S)-$$"
+  mkdir -p "$VERIFY/$id/scratch/home" "$VERIFY/$id/scratch/config" "$VERIFY/$id/scratch/fixtures" \
+           "$VERIFY/$id/evidence"
+  chmod 700 "$VERIFY/$id/scratch"
+  ln -sfn "$id" "$VERIFY/current"
+  echo "run:      $id"
+  echo "evidence: $VERIFY/$id/evidence"
+  echo "scratch:  $VERIFY/$id/scratch"
+}
+
+# --- build and doctor --------------------------------------------------------
+
+find_cargo() {
+  local candidate version
+  for candidate in "$HOME/.cargo/bin/cargo" "$(command -v cargo 2>/dev/null || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    version="$("$candidate" --version 2>/dev/null | awk '{print $2}')"
+    if [[ "$(printf '%s\n1.85.0\n' "$version" | sort -V | head -n1)" == "1.85.0" ]]; then
+      echo "$candidate"; return 0
+    fi
+  done
+  return 1
+}
+
+cmd_build() {
+  local cargo
+  cargo="$(find_cargo)" || die "no cargo >= 1.85 found (edition 2024); install via rustup"
+  (cd "$ROOT" && "$cargo" build -p maek)
+  "$BIN" --version
+  echo "binary: $BIN"
+  echo "sha256: $(sha256sum "$BIN" | awk '{print $1}')"
+}
+
+newest_source() {
+  find "$ROOT/crates" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+       \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' \) -printf '%T@ %p\n' \
+    | sort -n | tail -n1
+}
+
+cmd_doctor() {
+  local fail=0 cargo newest
+  echo "repo:     $ROOT"
+  if cargo="$(find_cargo)"; then echo "cargo:    $cargo ($("$cargo" --version))"
+  else echo "cargo:    FAIL no cargo >= 1.85 (/usr/bin/cargo is too old for edition 2024)"; fail=1; fi
+  for tool in tmux python3; do
+    if command -v "$tool" >/dev/null; then printf '%-10s%s\n' "$tool:" ok
+    else printf '%-10s%s\n' "$tool:" "FAIL missing"; fail=1; fi
+  done
+  if [[ -x "$BIN" ]]; then
+    newest="$(newest_source)"
+    echo "binary:   $BIN ($("$BIN" --version), sha256 $(sha256sum "$BIN" | cut -c1-12))"
+    if awk -v src="${newest%% *}" -v bin="$(stat -c %Y "$BIN")" 'BEGIN { exit !(src > bin + 1) }'; then
+      echo "binary:   FAIL stale, ${newest#* } is newer; run 'maekctl build'"; fail=1
+    else
+      echo "binary:   fresh"
+    fi
+  else
+    echo "binary:   FAIL missing; run 'maekctl build'"; fail=1
+  fi
+  if ! RUN="$(run_id 2>/dev/null)"; then
+    echo "run:      none (run 'maekctl new')"
+    return "$fail"
+  fi
+  RUN_DIR="$VERIFY/$RUN"; SCR="$RUN_DIR/scratch"; EV="$RUN_DIR/evidence"; SOCK="maek-verify-$RUN"
+  echo "run:      $RUN"
+  echo "evidence: $EV ($(find "$EV" -type f 2>/dev/null | wc -l) files)"
+  if [[ ! -d "$SCR" ]]; then echo "scratch:  gone (cleaned up)"; return "$fail"; fi
+  echo "config:   maek with no args reads $SCR/config/maek/config.toml" \
+       "($([[ -f "$SCR/config/maek/config.toml" ]] && echo present || echo absent))"
+  echo "tui:      $(tui_status)"
+  local pidfile name pid
+  for pidfile in "$SCR"/fixtures/*.pid; do
+    [[ -e "$pidfile" ]] || continue
+    name="$(basename "$pidfile" .pid)"; pid="$(<"$pidfile")"
+    if owned_fixture "$pid"; then echo "fixture:  $name pid $pid running ($(tr '\0' ' ' </proc/"$pid"/cmdline | sed -E 's|.*/scripts/||; s| --port-file [^ ]+ --log [^ ]+||'))"
+    else echo "fixture:  $name pid $pid not running"; fi
+  done
+  return "$fail"
+}
+
+cmd_port() {
+  python3 -I - <<'EOF'
+import socket
+for _ in range(50):
+    tcp = socket.socket(); tcp.bind(("127.0.0.1", 0)); port = tcp.getsockname()[1]
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        udp.bind(("127.0.0.1", port))
+    except OSError:
+        tcp.close(); continue
+    udp.close(); tcp.close(); print(port); break
+EOF
+}
+
+cmd_config() {
+  load_run
+  local name="${1:?usage: maekctl config NAME < file.toml}" path
+  if [[ "$name" == "default" ]]; then
+    mkdir -p "$SCR/config/maek"; path="$SCR/config/maek/config.toml"
+  else
+    path="$SCR/$name.toml"
+  fi
+  (umask 077; cat >"$path")
+  cp "$path" "$EV/config-$name.toml"
+  echo "$path"
+}
+
+# --- headless and one-shot CLI runs -----------------------------------------
+
+cmd_cli() {
+  load_run
+  local label="${1:?usage: maekctl cli LABEL [--lines N] [--secs S] -- ARGS...}"; shift
+  local lines=0 secs=15
+  while [[ $# -gt 0 && "$1" != "--" ]]; do
+    case "$1" in
+      --lines) lines="$2"; shift 2 ;;
+      --secs) secs="$2"; shift 2 ;;
+      *) die "cli: unknown option $1" ;;
+    esac
+  done
+  [[ "${1:-}" == "--" ]] || die "cli: put maek's arguments after --"
+  shift
+  [[ -x "$BIN" ]] || die "no binary; run 'maekctl build'"
+  local base="$EV/$label" status
+  {
+    printf 'cwd=%s HOME=%s XDG_CONFIG_HOME=%s\n' "$ROOT" "$SCR/home" "$SCR/config"
+    printf 'maek'; printf ' %q' "$@"; printf '\n'
+    printf 'lines=%s secs=%s started=%s\n' "$lines" "$secs" "$(date -Is)"
+  } >"$base.cmd"
+  set +e
+  if [[ "$lines" -gt 0 ]]; then
+    (cd "$ROOT" && isolated_env timeout -k 2 "$secs" "$BIN" "$@" 2>"$base.stderr" | head -n "$lines" >"$base.stdout"
+     exit "${PIPESTATUS[0]}")
+  else
+    (cd "$ROOT" && isolated_env timeout -k 2 "$secs" "$BIN" "$@" >"$base.stdout" 2>"$base.stderr")
+  fi
+  status=$?
+  set -e
+  echo "$status" >"$base.exit"
+  echo "== $label: exit $status$( [[ $status == 124 ]] && echo ' (stopped by --secs timeout)')"
+  echo "-- stdout ($(wc -l <"$base.stdout") lines, first 40 shown; full: $base.stdout)"
+  head -n 40 "$base.stdout"
+  if [[ -s "$base.stderr" ]]; then echo "-- stderr"; head -n 40 "$base.stderr"; fi
+}
+
+# --- TUI in a private tmux server --------------------------------------------
+
+tui_status() {
+  local dead status
+  if ! tm has-session -t maek 2>/dev/null; then echo "not started"; return; fi
+  dead="$(tm display-message -p -t maek '#{pane_dead}')"
+  if [[ "$dead" != "1" ]]; then echo "running"; return; fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$SCR/tui.exit" ]] && break; sleep 0.1; done
+  status="$(cat "$SCR/tui.exit" 2>/dev/null || echo '?')"
+  echo "exited $status"
+}
+
+cmd_tui() {
+  load_run
+  local sub="${1:?usage: maekctl tui start|keys|wait|capture|selected|status|stop}"; shift
+  case "$sub" in
+    start)
+      local size="140x24"
+      while [[ $# -gt 0 && "$1" != "--" ]]; do
+        case "$1" in --size) size="$2"; shift 2 ;; *) die "tui start: unknown option $1" ;; esac
+      done
+      [[ "${1:-}" == "--" ]] || die "tui start: put maek's arguments after --"
+      shift
+      [[ -x "$BIN" ]] || die "no binary; run 'maekctl build'"
+      if tm has-session -t maek 2>/dev/null; then die "this run already has a TUI; 'maekctl tui stop' first"; fi
+      printf 'set -g remain-on-exit on\nset -s escape-time 0\nset -g status off\nset -g history-limit 2000\n' >"$SCR/tmux.conf"
+      {
+        printf 'tmux -L %s size=%s HOME=%s XDG_CONFIG_HOME=%s\n' "$SOCK" "$size" "$SCR/home" "$SCR/config"
+        printf 'maek'; printf ' %q' "$@"; printf '\n'
+      } >>"$EV/tui.cmd"
+      rm -f "$SCR/tui.exit"
+      # The wrapper records maek's exit status; tmux 3.4 does not report it for this pane.
+      tm -f "$SCR/tmux.conf" new-session -d -s maek -x "${size%x*}" -y "${size#*x}" -c "$SCR" \
+        sh -c '"$@"; echo $? >"$0"' "$SCR/tui.exit" \
+        env HOME="$SCR/home" XDG_CONFIG_HOME="$SCR/config" TERM=xterm-256color "$BIN" "$@"
+      echo "tui started on tmux socket $SOCK, session maek ($size)"
+      ;;
+    keys)
+      tm send-keys -t maek "$@"
+      ;;
+    wait)
+      local regex="${1:?usage: maekctl tui wait REGEX [SECS]}" secs="${2:-10}" deadline screen
+      deadline=$((SECONDS + secs))
+      while :; do
+        screen="$(tm capture-pane -p -S - -t maek)"
+        if grep -Eq -- "$regex" <<<"$screen"; then grep -E -- "$regex" <<<"$screen" | head -n 5; return 0; fi
+        if [[ $SECONDS -ge $deadline ]]; then
+          printf '%s\n' "$screen" >"$EV/wait-timeout-$(date +%H%M%S).txt"
+          echo "maekctl: screen did not match /$regex/ within ${secs}s ($(tui_status)); last screen:" >&2
+          printf '%s\n' "$screen" >&2
+          return 1
+        fi
+        sleep 0.2
+      done
+      ;;
+    capture)
+      local label="${1:?usage: maekctl tui capture LABEL}"
+      # -S - keeps what maek printed before a TUI started, such as a startup error.
+      tm capture-pane -p -S - -t maek >"$EV/$label.txt"
+      tm capture-pane -p -e -S - -t maek >"$EV/$label.ansi"
+      tui_status >"$EV/$label.status"
+      echo "== $label ($(<"$EV/$label.status")) -> $EV/$label.txt"
+      cat "$EV/$label.txt"
+      ;;
+    selected)
+      local label="${1:?usage: maekctl tui selected LABEL}"
+      [[ -f "$EV/$label.ansi" ]] || die "no capture $label; run 'maekctl tui capture $label' first"
+      python3 -I - "$EV/$label.ansi" <<'PY'
+import re, sys
+# Print "<line>: <text>" for every screen line drawn with reverse video (SGR 7),
+# which is how maek marks the selected row.
+sgr = re.compile(r"\x1b\[([0-9;]*)m")
+for number, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    reverse = hit = False
+    for match in sgr.finditer(line):
+        params = [int(p) if p else 0 for p in match.group(1).split(";")]
+        i = 0
+        while i < len(params):
+            code = params[i]
+            if code in (38, 48, 58):
+                i += 3 if params[i + 1:i + 2] == [5] else 5
+                continue
+            if code == 0:
+                reverse = False
+            elif code == 7:
+                reverse = hit = True
+            elif code == 27:
+                reverse = False
+            i += 1
+    if hit:
+        print(f"{number}: {sgr.sub('', line).rstrip()}")
+PY
+      ;;
+    status)
+      tui_status
+      ;;
+    stop)
+      tm kill-server 2>/dev/null && echo "tui stopped" || echo "no tui running"
+      ;;
+    *) die "tui: unknown subcommand $sub" ;;
+  esac
+}
+
+# --- fixtures ----------------------------------------------------------------
+
+owned_fixture() {
+  local pid="$1"
+  [[ -r "/proc/$pid/cmdline" ]] && tr '\0' ' ' <"/proc/$pid/cmdline" | grep -qF "$SCRIPTS/"
+}
+
+cmd_fixture() {
+  load_run
+  local sub="${1:?usage: maekctl fixture rtp|camera|port|stop NAME ...}" name="${2:?fixture NAME required}"
+  shift 2
+  local pidfile="$SCR/fixtures/$name.pid" log="$EV/fixture-$name.log"
+  case "$sub" in
+    rtp|camera)
+      [[ "${1:-}" == "--" ]] && shift
+      if [[ -e "$pidfile" ]] && owned_fixture "$(<"$pidfile")"; then die "fixture $name is already running"; fi
+      local script extra=()
+      if [[ "$sub" == "rtp" ]]; then
+        script="$SCRIPTS/rtp_send.py"
+      else
+        script="$SCRIPTS/fake_camera.py"
+        rm -f "$SCR/fixtures/$name.port"
+        : >"$EV/fixture-$name.requests.jsonl"
+        extra=(--port-file "$SCR/fixtures/$name.port" --log "$EV/fixture-$name.requests.jsonl")
+      fi
+      printf 'python3 -I %s' "$(basename "$script")" >"$EV/fixture-$name.cmd"
+      printf ' %q' "$@" >>"$EV/fixture-$name.cmd"; printf '\n' >>"$EV/fixture-$name.cmd"
+      nohup python3 -I "$script" "${extra[@]}" "$@" >"$log" 2>&1 </dev/null &
+      echo $! >"$pidfile"
+      local i
+      for i in $(seq 50); do
+        grep -q '^READY' "$log" 2>/dev/null && break
+        owned_fixture "$(<"$pidfile")" || { cat "$log" >&2; die "fixture $name exited during startup"; }
+        sleep 0.1
+      done
+      grep -q '^READY' "$log" || die "fixture $name did not report READY"
+      head -n1 "$log"
+      if [[ "$sub" == "camera" ]]; then echo "port: $(<"$SCR/fixtures/$name.port")"; fi
+      ;;
+    port)
+      [[ -s "$SCR/fixtures/$name.port" ]] || die "fixture $name has no port (cameras only)"
+      cat "$SCR/fixtures/$name.port"
+      ;;
+    stop)
+      if [[ -e "$pidfile" ]] && owned_fixture "$(<"$pidfile")"; then
+        kill "$(<"$pidfile")"; rm -f "$pidfile"; echo "fixture $name stopped"
+      else
+        rm -f "$pidfile"; echo "fixture $name not running"
+      fi
+      ;;
+    *) die "fixture: unknown subcommand $sub" ;;
+  esac
+}
+
+# --- cleanup -----------------------------------------------------------------
+
+cmd_cleanup() {
+  load_run
+  # Act first and report last, so a reader that closes stdout early cannot
+  # interrupt the cleanup halfway.
+  local pidfile pid report=()
+  if tm kill-server 2>/dev/null; then report+=("stopped tui"); fi
+  for pidfile in "$SCR"/fixtures/*.pid; do
+    [[ -e "$pidfile" ]] || continue
+    pid="$(<"$pidfile")"
+    if owned_fixture "$pid" && kill "$pid" 2>/dev/null; then
+      report+=("stopped fixture $(basename "$pidfile" .pid) (pid $pid)")
+    fi
+  done
+  rm -rf "$SCR"
+  if [[ -L "$VERIFY/current" && "$(readlink "$VERIFY/current")" == "$RUN" ]]; then rm -f "$VERIFY/current"; fi
+  trap '' PIPE
+  {
+    [[ ${#report[@]} -eq 0 ]] || printf '%s\n' "${report[@]}"
+    echo "removed scratch; evidence kept in $EV ($(find "$EV" -type f | wc -l) files)"
+  } 2>/dev/null || true
+}
+
+main() {
+  local command="${1:-}"
+  [[ $# -gt 0 ]] && shift
+  case "$command" in
+    new) cmd_new "$@" ;;
+    build) cmd_build "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    port) cmd_port "$@" ;;
+    config) cmd_config "$@" ;;
+    cli) cmd_cli "$@" ;;
+    tui) cmd_tui "$@" ;;
+    fixture) cmd_fixture "$@" ;;
+    cleanup) cmd_cleanup "$@" ;;
+    ""|-h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

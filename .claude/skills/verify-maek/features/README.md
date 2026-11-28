@@ -1,0 +1,44 @@
+# maek verification map
+
+This directory is the maintained source for verifying what maek users see. Read this index before driving maek, then use the matching feature file as the recipe. `maekctl` means `.claude/skills/verify-maek/scripts/maekctl`, run from the repo root.
+
+## Baseline preconditions
+
+- `maekctl new` has created a run, and `maekctl build` has finished.
+- `maekctl doctor` exits 0 and reports `binary: fresh`.
+- No fixture or TUI from an earlier recipe is still running, unless the recipe says to reuse it (`maekctl doctor` lists them).
+- maek runs only through `maekctl cli` or `maekctl tui start`, never directly, so it never reads the user's real config.
+
+## Driving conventions
+
+- Treat every command as literal. Replace only `$P` (a port from `maekctl port`) and `$C` (from `maekctl fixture port NAME`), and get both in the same shell line that uses them.
+- Use a new LABEL for each `cli` run or capture, and a new NAME for each fixture. Reusing one overwrites its evidence.
+- Live collectors emit one line per stream per interval. Pass `--interval 0.5` or less, and `--lines` or `--secs`, so runs stay short.
+- Judge the second and later lines of a live stream. The first window can open before the first packet arrives.
+- A collector that fails retries after 2 s, then 4, 8, up to 30 s, so a failing stream prints its reason once per retry, not once per interval. Use `--secs 4` or more, and `sort -s -u -k1,1 FILE` to get one line per stream.
+
+## Proof and skip reporting
+
+- CLI proof is `LABEL.cmd`, `LABEL.stdout`, `LABEL.stderr` and `LABEL.exit`, with the expected lines quoted in your report.
+- TUI proof is a capture before and after the keystroke (`.txt`, plus `.ansi` when the claim is about styling or selection), and `LABEL.status`.
+- rtsp:// proof includes the camera's `fixture-NAME.requests.jsonl`. rtp:// proof includes `fixture-NAME.cmd`, so a reader can check the expected numbers.
+- Every proof that uses credentials includes the check that none appear in `.stdout` or `.txt`.
+- Name the feature file and sub-feature ID with each artifact.
+- An entry point you could not reach is reported with the command you tried and the precondition that was missing. It is never reported as verified through a different path.
+
+## Feature entry contract
+
+Each feature file starts with an H1 title and one paragraph describing the behavior the user sees. Then come exactly four H2 sections, in this order:
+
+1. `Sub-features`: short IDs, one line each.
+2. `How to get to it (user POV)`: every entry point a user has.
+3. `Driving it with maekctl`: starts with `Preconditions:`, then labeled bullets that pair a user action with an exact command and the observable result.
+4. `Gotchas`: traps that waste or invalidate a run.
+
+## Features
+
+- [Demo mode](./demo.md): simulated streams in the TUI and headless, the built-in set, determinism, and incidents.
+- [TUI](./tui.md): summary line, table columns, row selection, quit keys, and hidden credentials.
+- [RTP listener](./rtp-listen.md): `rtp://` unicast and multicast reception, loss classification, silence, and listen failures.
+- [RTSP session](./rtsp-session.md): `rtsp://` measurement, Digest auth, and every failure reason.
+- [Config and startup](./config.md): config file, default path, thresholds, interval, merging, and startup errors.
