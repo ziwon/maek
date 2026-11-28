@@ -42,3 +42,4 @@ Each feature file starts with an H1 title and one paragraph describing the behav
 - [RTP listener](./rtp-listen.md): `rtp://` unicast and multicast reception, loss classification, silence, and listen failures.
 - [RTSP session](./rtsp-session.md): `rtsp://` measurement, Digest auth, and every failure reason.
 - [Config and startup](./config.md): config file, default path, thresholds, interval, merging, and startup errors.
+- [HTTP API](./api.md): `--listen` and `api_listen`, listing, adding, removing, pausing and resuming streams with `curl`, the events list, error statuses, the TUI and `--headless --events` showing API changes, `api_token`, and hidden credentials.
