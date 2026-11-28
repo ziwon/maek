@@ -4,12 +4,11 @@
 media streams are healthy, degraded or down, based on packets it actually
 measured.
 
-Status: early. Not yet supported: `rtsps://`, RTSP over UDP transport, alerts
-and history.
+Status: early. Not yet supported: `rtsps://`, alerts and history.
 
 | URL | What maek does |
 |---|---|
-| `rtsp://[user:password@]host[:port]/path` | Keeps an RTSP session open over TCP-interleaved transport and measures the first video track |
+| `rtsp://[user:password@]host[:port]/path` | Measures the first video track over interleaved TCP (default) or unicast UDP |
 | `rtp://group:port` | Joins the multicast group and measures the RTP it receives |
 | `rtp://local-address:port` | Listens on that local address, e.g. `rtp://0.0.0.0:5004` |
 
@@ -88,7 +87,7 @@ $ curl -s -X POST 127.0.0.1:7070/v1/streams/rtp%3A%2F%2F239.1.1.1%3A5004/pause
 | Request | Answer |
 |---|---|
 | `GET /v1/streams` | `200`, one object per stream: `id`, `name`, `health`, `since`, `paused`, and `latest`, which is `{bitrate_kbps, loss_pct, jitter_ms, fps}`, or `{reason}`, or `null` when the stream is paused or `unknown` |
-| `POST /v1/streams` with `{"url": "…", "name": "…"}`, `name` optional | `201 {"id": "…"}`. `409` when the stream is already monitored, `422` when the command line would refuse the URL, `400` when the body is not that object |
+| `POST /v1/streams` with `{"url": "…", "name": "…", "transport": "udp"}`, `name` and `transport` optional | `201 {"id": "…"}`. `409` when the stream is already monitored, `422` when the command line would refuse the URL or an `rtp://` URL names a transport, `400` when the body is not that object |
 | `DELETE /v1/streams/{id}` | `204`, or `404` |
 | `POST /v1/streams/{id}/pause` or `…/resume` | `200` with the stream. `404` for an unknown stream, `409` when it is already paused, or not paused |
 | `GET /v1/events?limit=N` | `200`, the `N` newest health changes, newest first (100 by default, at most 1000): `stream`, `name`, `from`, `to`, `at`, `cause` |
@@ -135,10 +134,30 @@ min_bitrate_kbps = 10.0     # below this: down
 [[streams]]
 name = "lobby"              # optional; defaults to the URL without credentials
 url = "rtsp://admin:secret@10.0.0.5/live"
+transport = "udp"           # rtsp:// only: "tcp" or "udp"
 ```
 
 The file holds camera passwords, so keep it readable only by you
 (`chmod 600`).
+
+## RTSP over TCP or UDP
+
+By default maek asks an RTSP camera to send RTP over the RTSP connection
+(TCP). TCP resends what the network loses, so the loss column shows only
+the gaps the camera made itself. Over UDP, the loss column also shows what
+the network lost on the way, which is what a viewer sees.
+
+- `transport = "udp"` or `"tcp"` in a `[[streams]]` entry sets one stream.
+- `--rtsp-transport udp` sets every RTSP stream that does not name its own:
+  URLs on the command line, config streams without `transport`, and streams
+  you add while maek runs.
+- `"transport": "udp"` in a `POST /v1/streams` body sets that one stream.
+
+Over UDP, maek takes RTP only from the camera's address. A camera that
+refuses UDP reads `unmeasured setup refused`, and maek does not fall back
+to TCP. The camera must be able to send UDP to maek's address, so UDP does
+not work through NAT, or through a firewall that blocks it. An `rtp://`
+stream that names a transport is an error.
 
 ## Finding streams to monitor
 

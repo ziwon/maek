@@ -40,7 +40,7 @@ Each feature file starts with an H1 title and one paragraph describing the behav
 - [Demo mode](./demo.md) covers simulated streams in the TUI and headless, the built-in set, determinism, incidents, and `--events` output.
 - [TUI](./tui.md): summary and tab lines, the Streams table and its sort orders, row selection, the Detail charts, the Events log, adding, removing and pausing streams, view and quit keys, and hidden credentials.
 - [RTP listener](./rtp-listen.md): `rtp://` unicast and multicast reception, loss classification, silence, and listen failures.
-- [RTSP session](./rtsp-session.md): `rtsp://` measurement, Digest auth, and every failure reason.
+- [RTSP session](./rtsp-session.md): `rtsp://` measurement over TCP or UDP, the `transport` setting and `--rtsp-transport`, Digest auth, UDP ports across a pause, mediamtx over both transports, and every failure reason.
 - [Config and startup](./config.md): config file, default path, thresholds, interval, merging, and startup errors.
 - [HTTP API](./api.md): `--listen` and `api_listen`, listing, adding, removing, pausing and resuming streams with `curl`, the events list, error statuses, the TUI and `--headless --events` showing API changes, `api_token`, and hidden credentials.
 - [Sense streams in captured traffic](./sense.md): `maek sense --read` on a generated capture, the config it prints and its round trip through `maek -c`, nothing found, `--seconds`, pcapng, the `--interface` permission error, argument errors, and the default build without libpcap.

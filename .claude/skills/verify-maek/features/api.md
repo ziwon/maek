@@ -6,7 +6,7 @@ With `--listen ADDR`, or `api_listen` in the config, maek serves a JSON API on t
 
 - `api-listen` starts the server on `--listen ADDR` or the config's `api_listen`. The flag wins. Without either, no port is opened.
 - `api-list` answers `GET /v1/streams` with `200` and one object per stream, `{id, name, health, since, paused, latest}`. `latest` is `{bitrate_kbps, loss_pct, jitter_ms, fps}`, or `{reason}`, or `null` while the stream is paused or `unknown`. `fps` is `null` for `rtp://`.
-- `api-add` answers `POST /v1/streams` with `{"url": …, "name": …}` (`name` optional) with `201 {"id": …}` and starts the collector. A stream already monitored is `409`, a URL the command line refuses is `422` with the command line's message, and a body that is not that object is `400`.
+- `api-add` answers `POST /v1/streams` with `{"url": …, "name": …, "transport": …}` (`name` and `transport` optional) with `201 {"id": …}` and starts the collector. A stream already monitored is `409`, a URL the command line refuses, or an `rtp://` URL with a transport, is `422` with the command line's message, and a body that is not that object, or a `transport` other than `"tcp"` or `"udp"`, is `400`. An RTSP stream without `transport` gets `--rtsp-transport` (`features/rtsp-session.md`).
 - `api-remove` answers `DELETE /v1/streams/{id}` with `204` and no body, and stops the collector. An unknown id is `404`.
 - `api-pause` answers `POST …/pause` and `…/resume` with `200` and the stream. Pausing stops the collector and resuming restarts it, as `p` does. A second pause is `409 … is already paused`, a resume of a running stream is `409 … is not paused`, and an unknown id is `404`.
 - `api-events` answers `GET /v1/events` with the newest 100 changes first, `{stream, name, from, to, at, cause}`, and `?limit=N` with at most N (capped at 1000). `cause` is `operator` for a pause or resume. A removed stream's changes stay, named by its id.
@@ -61,7 +61,7 @@ Preconditions:
 - **Errors.** Each with `curl -sS -i`:
   - `-d "{\"url\": \"rtp://127.0.0.1:$P\"}" http://127.0.0.1:$L/v1/streams` is `409 Conflict`, `{"error":"rtp://127.0.0.1:5561 is already monitored"}`.
   - `-d '{"url": "rtp://localhost:5004"}' http://127.0.0.1:$L/v1/streams` is `422 Unprocessable Entity`, `{"error":"rtp://localhost:5004: rtp:// needs the IP address to listen on, such as a multicast group or 0.0.0.0"}`.
-  - `-d '{"url": ' http://127.0.0.1:$L/v1/streams` is `400 Bad Request`, `{"error":"the body must be a JSON object with a string \"url\" and an optional string \"name\""}`.
+  - `-d '{"url": ' http://127.0.0.1:$L/v1/streams` is `400 Bad Request`, `{"error":"the body must be a JSON object with a string \"url\", an optional string \"name\", and an optional \"transport\" of \"tcp\" or \"udp\""}`.
   - `-X POST http://127.0.0.1:$L/v1/streams/rtp%3A%2F%2F127.0.0.1%3A1/pause` is `404 Not Found`, `{"error":"rtp://127.0.0.1:1 is not monitored"}`.
   - `-X PUT http://127.0.0.1:$L/v1/streams` is `405 Method Not Allowed` with `Allow: GET, POST` and `{"error":"this path takes GET, POST"}`. `-I` (HEAD) on the same path gives the same status and header.
   - `http://127.0.0.1:$L/v2/streams` is `404 Not Found`, `{"error":"no such endpoint"}`.
