@@ -27,6 +27,38 @@ const MAX_DATAGRAM: usize = 65_536;
 /// the network losing them. The OS may grant less.
 const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 
+/// The receive buffer maek asks for each socket it receives RTP on, and what
+/// the system grants it, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiveBuffer {
+    pub asked: usize,
+    pub granted: usize,
+}
+
+impl ReceiveBuffer {
+    /// Asks for the buffer on a socket of its own, as each listener does.
+    pub fn granted() -> io::Result<Self> {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
+        let reported = socket.recv_buffer_size()?;
+        // Linux reports twice what it grants, the other half being room for
+        // its own bookkeeping (socket(7)).
+        let granted = if cfg!(target_os = "linux") {
+            reported / 2
+        } else {
+            reported
+        };
+        Ok(Self {
+            asked: RECEIVE_BUFFER,
+            granted,
+        })
+    }
+
+    pub fn is_short(&self) -> bool {
+        self.granted < self.asked
+    }
+}
+
 pub(super) struct Listener {
     socket: UdpSocket,
     buffer: Vec<u8>,
@@ -267,5 +299,25 @@ mod os {
     ) -> io::Result<(usize, SocketAddr, Option<u32>)> {
         let (len, from) = socket.recv_from(buffer).await?;
         Ok((len, from, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux grants what a socket asks for, up to `net.core.rmem_max`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_buffer_granted_is_what_linux_allows() {
+        let limit: usize = std::fs::read_to_string("/proc/sys/net/core/rmem_max")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let buffer = ReceiveBuffer::granted().unwrap();
+        assert_eq!(buffer.asked, 4 * 1024 * 1024);
+        assert_eq!(buffer.granted, buffer.asked.min(limit));
+        assert_eq!(buffer.is_short(), limit < buffer.asked);
     }
 }

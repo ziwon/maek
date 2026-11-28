@@ -18,7 +18,8 @@ use std::time::Duration;
 use maek_proto::url::{Scheme, StreamUrl};
 use tokio::time::{Instant, sleep};
 
-use crate::model::{Observation, StreamId, StreamSpec, Unmeasured, Unreachable};
+use crate::model::{Observation, RtspTransport, StreamId, StreamSpec, Unmeasured, Unreachable};
+pub use listener::ReceiveBuffer;
 pub use probe::Tls;
 pub use track::Track;
 
@@ -68,6 +69,16 @@ pub async fn run(
         }
         sleep(retry).await;
         retry = (retry * 2).min(RETRY_MAX);
+    }
+}
+
+/// Whether [`run`] receives this stream's RTP on a UDP socket of maek's own,
+/// with the buffer [`ReceiveBuffer`] describes.
+pub fn listens_on_udp(spec: &StreamSpec) -> bool {
+    match StreamUrl::parse(&spec.url).map(|url| url.scheme) {
+        Ok(Scheme::Rtp) => true,
+        Ok(Scheme::Rtsp | Scheme::Rtsps) => spec.transport == RtspTransport::Udp,
+        Err(_) => false,
     }
 }
 
@@ -183,6 +194,22 @@ mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+
+    #[test]
+    fn rtp_and_rtsp_over_udp_listen_on_udp() {
+        let mut over_udp = StreamSpec::from_url("rtsp://cam.local/live");
+        over_udp.transport = RtspTransport::Udp;
+        let cases = [
+            (StreamSpec::from_url("rtp://239.1.1.1:5004"), true),
+            (over_udp, true),
+            (StreamSpec::from_url("rtsp://cam.local/live"), false),
+            (StreamSpec::from_url("rtsps://cam.local/live"), false),
+            (StreamSpec::from_url("not a url"), false),
+        ];
+        for (spec, listens) in cases {
+            assert_eq!(listens_on_udp(&spec), listens, "{}", spec.url);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn reports_urls_it_cannot_collect_once_and_stops() {
