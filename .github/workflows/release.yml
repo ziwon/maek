@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  version:
+    name: Tag matches Cargo.toml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 -I tools/check_tag.py "$TAG"
+
+  build:
+    name: ${{ matrix.name }} ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: maek, features: "", target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { name: maek, features: "", target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { name: maek-capture, features: capture, target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { name: maek-capture, features: capture, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+    env:
+      NAME: ${{ matrix.name }}
+      FEATURES: ${{ matrix.features }}
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install musl-tools
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+      - name: Install libpcap
+        if: matrix.features == 'capture'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libpcap-dev
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
+      - name: Build
+        run: cargo build --release --locked -p maek --target "$TARGET" ${FEATURES:+--features "$FEATURES"}
+      - name: Run and pack maek
+        run: tools/package.sh "target/$TARGET/release/maek" "$NAME-$TAG-$TARGET" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: sha256sum -- *.tar.gz | tee SHA256SUMS
+      - name: Create the release, or replace its assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'EOF'
+          Each archive holds the `maek` binary, LICENSE and README.md. `SHA256SUMS` lists the archives' checksums.
+
+          | Archive | For |
+          |---|---|
+          | `maek-*-x86_64-unknown-linux-musl.tar.gz` | Linux on x86_64, any distribution |
+          | `maek-*-aarch64-unknown-linux-musl.tar.gz` | Linux on arm64, any distribution |
+          | `maek-capture-*-x86_64-unknown-linux-gnu.tar.gz` | Linux on x86_64 with glibc 2.34 or later, and libpcap |
+          | `maek-capture-*-aarch64-unknown-linux-gnu.tar.gz` | Linux on arm64 with glibc 2.34 or later, and libpcap |
+
+          The `maek` archives are static, so they need no other library. The `maek-capture` archives add `maek sense`, `--capture` and `--capture-file`, and need libpcap to start. On Debian and Ubuntu, install it with `sudo apt install libpcap0.8`.
+          EOF
+          # A rerun finds the release that an earlier run made, even a draft
+          # that it left, and converges on the same assets.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "maek $TAG" \
+              --notes-file notes.md --generate-notes
+          fi
