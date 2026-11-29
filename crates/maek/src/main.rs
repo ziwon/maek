@@ -433,6 +433,8 @@ fn utc_timestamp(at: SystemTime) -> String {
 mod tests {
     use super::*;
 
+    /// The warning advises raising `net.core.rmem_max` only on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn warns_only_about_a_buffer_smaller_than_maek_asks_for() {
         let asked = 4 * 1024 * 1024;
