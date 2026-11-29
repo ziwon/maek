@@ -97,7 +97,9 @@ fn parse_reports(data: &[u8], count: usize) -> Result<Vec<ReportBlock>, RtcpErro
         .get(..count * REPORT_BLOCK_LEN)
         .ok_or(RtcpError::Truncated)?;
     blocks
-        .chunks_exact(REPORT_BLOCK_LEN)
+        .as_chunks::<REPORT_BLOCK_LEN>()
+        .0
+        .iter()
         .map(|block| {
             Ok(ReportBlock {
                 ssrc: u32_at(block, 0)?,
