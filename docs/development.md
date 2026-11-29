@@ -52,6 +52,53 @@ python3 tools/check_docs.py target/debug/maek
 
 It exits 1 when a relative link, image or `#anchor` does not resolve, or when the docs give maek a flag or subcommand that `maek --help`, `maek sense --help` and `maek history --help` do not list.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. A newer push cancels the run that it replaces. Every job runs on Ubuntu 24.04, and all but **Minimum Rust version** use the stable toolchain:
+
+| Job | What it runs |
+|---|---|
+| **rustfmt** | `cargo fmt --all --check` |
+| **Linux (default)** and **Linux (capture)** | Clippy with warnings as errors, `cargo test --workspace` and `tools/check_docs.py`, once without features and once with `--features maek/capture` |
+| **Minimum Rust version** | `cargo check --workspace` with the toolchain that `rust-version` in `Cargo.toml` names |
+
+These are the commands in [Build and test](#build-and-test), with `--locked`, so a run fails when a build would change `Cargo.lock`. maek is not built or tested on macOS yet.
+
+## Releasing
+
+A release is a GitHub Release with four archives and a `SHA256SUMS` file. Pushing a tag `v` followed by the workspace version starts `.github/workflows/release.yml`.
+
+1. In `Cargo.toml`, set `version` in `[workspace.package]` to the new version, such as `0.2.0`.
+2. In `[workspace.dependencies]`, set the `version` of the four `maek-*` crates to the same version. cargo refuses a path dependency whose version requirement no longer matches.
+3. Run `cargo check`, so that `Cargo.lock` takes the new version.
+4. Merge the change to `main`.
+5. Tag that commit on `main` and push the tag:
+
+	```bash
+	git tag v0.2.0
+	git push origin v0.2.0
+	```
+
+The workflow fails at once, and builds nothing, when the tag is not `v` followed by the version in `Cargo.toml`. Otherwise it builds each archive on a runner of its own architecture, and `tools/package.sh` runs the binary and packs it:
+
+| Archive | Build |
+|---|---|
+| `maek-v0.2.0-x86_64-unknown-linux-musl.tar.gz` | Default features, static |
+| `maek-v0.2.0-aarch64-unknown-linux-musl.tar.gz` | Default features, static |
+| `maek-capture-v0.2.0-x86_64-unknown-linux-gnu.tar.gz` | The `capture` feature, linked to the system's libpcap |
+| `maek-capture-v0.2.0-aarch64-unknown-linux-gnu.tar.gz` | The `capture` feature, linked to the system's libpcap |
+
+When every build passes, the last job creates the release for the tag. Its notes are a fixed header that says which archive is for which system, followed by the notes that GitHub generates. A build that fails publishes nothing.
+
+To rerun a release, open its run on the **Actions** tab and select **Re-run all jobs**. The last job finds the release that exists for the tag and replaces its assets. A rerun builds the tagged commit with the workflow from that commit. To change the code or the workflow of a release, release a new version.
+
+To check the packaging step on your machine, build a release binary and pack it into a directory of your choice:
+
+```bash
+cargo build --release -p maek
+tools/package.sh target/release/maek maek-v0.2.0-x86_64-unknown-linux-gnu /tmp/dist
+```
+
 ## Driving the real binary
 
 The `verify-maek` skill in `.claude/skills/verify-maek/` drives the real `maek` binary the way a user does, and keeps the proof. Its entry point is `.claude/skills/verify-maek/scripts/maekctl`, run from the repo root. It builds maek with a cargo of version 1.89 or later, isolates `HOME` and the XDG directories so maek never reads your camera config, starts fake RTSP cameras, RTP senders and webhook receivers, and runs the TUI in a private tmux server. `maekctl --help` lists its commands. [SKILL.md](../.claude/skills/verify-maek/SKILL.md) is the guide, and [the feature map](../.claude/skills/verify-maek/features/README.md) holds a recipe and the expected output for each feature.
