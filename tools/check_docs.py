@@ -29,7 +29,7 @@ from pathlib import Path
 # Flags of cargo and of verify-maek's scripts that the docs name, such as
 # `--features capture` in maek's own error messages.
 OTHER_FLAGS = {
-    "--features", "--release", "--workspace", "--all-targets", "--check",  # cargo
+    "--features", "--release", "--workspace", "--all-targets", "--check", "--locked",  # cargo
     "--size", "--lines", "--secs", "--measure", "--noise-only",  # maekctl
     "--streams", "--kind", "--json", "--sender-args", "--bin",  # load_test.py
     "--tls", "--duration", "--drop-every",  # fake_camera.py and rtp_send.py
