@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 140" width="450" height="140" role="img" aria-label="maek">
+<title>maek</title>
+<rect x="1" y="1" width="448" height="138" rx="28" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+<path d="M31.9 99.1 L54.3 99.1" stroke="#238636" fill="none" stroke-width="10.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M54.3 99.1 L65.5 63.3 L81.2 99.1 L96.9 63.3 L108.1 99.1 L126.0 99.1" stroke="#3fb950" fill="none" stroke-width="10.1" stroke-linecap="round" stroke-linejoin="round"/><circle cx="126.0" cy="99.1" r="8.4" fill="#3fb950"/>
+<path d="M 172 99 V 51 M 172 63 a 12 12 0 0 1 24 0 V 99 M 196 63 a 12 12 0 0 1 24 0 V 99 M 288 51 V 99 M 288 75 a 24 24 0 1 0 -48 0 a 24 24 0 1 0 48 0 M 308 75 H 356 A 24 24 0 1 0 349 92 M 376 30.8 V 99 M 376 81.7 L 407.7 51 M 389 70.2 L 409.6 99" fill="none" stroke="#f0f6fc" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
