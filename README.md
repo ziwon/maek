@@ -1,4 +1,6 @@
-<h1 align="center"><img src="docs/assets/banner.svg" alt="maek" width="360"></h1>
+<p align="center"><img src="docs/assets/logo.svg" alt="The maek icon: a pulse whose two peaks read as the letter m" width="128"></p>
+
+<h1 align="center">maek</h1>
 
 <p align="center"><b><code>top</code> for RTSP and RTP streams.</b> It shows which cameras are healthy, degraded or down.</p>
 

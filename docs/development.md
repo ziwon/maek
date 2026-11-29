@@ -139,4 +139,4 @@ At 18 lines the Streams view has every panel and no blank row, and the wait catc
 
 ## The logo
 
-`docs/assets/banner.svg` (the mark and the "maek" wordmark, 450x140) and `docs/assets/logo.svg` (the square mark, 120x120) are hand-drawn SVG with no font, gradient or external reference, so they render the same everywhere.
+`docs/assets/banner.svg` (the mark and the "maek" wordmark, 450x140) and `docs/assets/logo.svg` (the square mark, 120x120) are hand-drawn SVG with no font, gradient or external reference, so they render the same everywhere. The README shows the square mark above its title. The banner is for places that need the name inside the picture, such as a social preview.
