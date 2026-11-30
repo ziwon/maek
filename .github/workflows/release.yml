@@ -46,6 +46,8 @@ jobs:
           - { name: maek, features: "", target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { name: maek-capture, features: capture, target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
           - { name: maek-capture, features: capture, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { name: maek, features: "", target: aarch64-apple-darwin, os: macos-15 }
+          - { name: maek-capture, features: capture, target: aarch64-apple-darwin, os: macos-15 }
     env:
       NAME: ${{ matrix.name }}
       FEATURES: ${{ matrix.features }}
@@ -61,8 +63,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends musl-tools
           echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+      # macOS ships libpcap, so only the Linux builds install it.
       - name: Install libpcap
-        if: matrix.features == 'capture'
+        if: matrix.features == 'capture' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libpcap-dev
@@ -109,8 +112,12 @@ jobs:
           | `maek-*-aarch64-unknown-linux-musl.tar.gz` | Linux on arm64, any distribution |
           | `maek-capture-*-x86_64-unknown-linux-gnu.tar.gz` | Linux on x86_64 with glibc 2.34 or later, and libpcap |
           | `maek-capture-*-aarch64-unknown-linux-gnu.tar.gz` | Linux on arm64 with glibc 2.34 or later, and libpcap |
+          | `maek-*-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon |
+          | `maek-capture-*-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon |
 
-          The `maek` archives are static, so they need no other library. The `maek-capture` archives add `maek sense`, `--capture` and `--capture-file`, and need libpcap to start. On Debian and Ubuntu, install it with `sudo apt install libpcap0.8`.
+          The Linux `maek` archives are static, so they need no other library. The `maek-capture` archives add `maek sense`, `--capture` and `--capture-file`, and need libpcap to start. On Debian and Ubuntu, install it with `sudo apt install libpcap0.8`. macOS ships libpcap, so its archives need nothing installed.
+
+          The macOS binary is not signed or notarized. macOS refuses to run a copy that a browser downloaded, so fetch the archive with `curl`, or clear the quarantine flag with `xattr -d com.apple.quarantine maek`.
           EOF
           # A rerun finds the release that an earlier run made, even a draft
           # that it left, and converges on the same assets.

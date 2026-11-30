@@ -38,7 +38,7 @@ cargo run -p maek -- rtsp://user:pass@camera/stream
 cargo run -p maek -- --demo --headless   # same, as plain lines
 ```
 
-The `capture` feature needs libpcap (`libpcap-dev` on Debian and Ubuntu).
+The `capture` feature needs libpcap (`libpcap-dev` on Debian and Ubuntu). macOS ships it.
 
 
 ## Checking the docs
@@ -54,19 +54,29 @@ It exits 1 when a relative link, image or `#anchor` does not resolve, or when th
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. A newer push cancels the run that it replaces. Every job runs on Ubuntu 24.04, and all but **Minimum Rust version** use the stable toolchain:
+`.github/workflows/ci.yml` runs on each push to `main` and on each pull request. A newer push cancels the run that it replaces. Every job but **Minimum Rust version** uses the stable toolchain:
 
-| Job | What it runs |
-|---|---|
-| **rustfmt** | `cargo fmt --all --check` |
-| **Linux (default)** and **Linux (capture)** | Clippy with warnings as errors, `cargo test --workspace` and `tools/check_docs.py`, once without features and once with `--features maek/capture` |
-| **Minimum Rust version** | `cargo check --workspace` with the toolchain that `rust-version` in `Cargo.toml` names |
+| Job | Runner | What it runs |
+|---|---|---|
+| **rustfmt** | Ubuntu 24.04 | `cargo fmt --all --check` |
+| **Linux (default)** and **Linux (capture)** | Ubuntu 24.04 | Clippy with warnings as errors, `cargo test --workspace`, `tools/check_docs.py` and `tools/package.sh`, once without features and once with `--features maek/capture` |
+| **macOS (default)** and **macOS (capture)** | macOS 15 on Apple Silicon | The same two runs. macOS ships libpcap, so neither job installs it |
+| **Minimum Rust version** | Ubuntu 24.04 | `cargo check --workspace` with the toolchain that `rust-version` in `Cargo.toml` names |
 
-These are the commands in [Build and test](#build-and-test), with `--locked`, so a run fails when a build would change `Cargo.lock`. maek is not built or tested on macOS yet.
+These are the commands in [Build and test](#build-and-test), with `--locked`, so a run fails when a build would change `Cargo.lock`.
+
+### What the macOS jobs prove
+
+The macOS jobs build the workspace on Apple Silicon, with libpcap and without it, and they run every test that is not Linux-only. Each one then packs the debug binary with `tools/package.sh`, which runs `maek --version` and `maek --demo --headless` and checks that the archive holds `maek`, LICENSE and README.md alone. CI throws that archive away. No job on either system starts a camera, reaches a real network, or captures on an interface.
+
+Two things only Linux shows, so each test of them carries a `cfg` that says why:
+
+- The count of the datagrams the kernel dropped at a socket, and the receive buffer that `net.core.rmem_max` limits. macOS reports neither, so there maek counts dropped packets as the stream's loss. See [Performance](performance.md#packets-this-host-drops).
+- A datagram from a second loopback address, which the fake UDP camera in `maek-core`'s tests sends. Linux puts all of 127.0.0.0/8 on its loopback, and macOS has 127.0.0.1 alone.
 
 ## Releasing
 
-A release is a GitHub Release with four archives and a `SHA256SUMS` file. Pushing a tag `v` followed by the workspace version starts `.github/workflows/release.yml`.
+A release is a GitHub Release with six archives and a `SHA256SUMS` file. Pushing a tag `v` followed by the workspace version starts `.github/workflows/release.yml`.
 
 1. In `Cargo.toml`, set `version` in `[workspace.package]` to the new version, such as `0.2.0`.
 2. In `[workspace.dependencies]`, set the `version` of the four `maek-*` crates to the same version. cargo refuses a path dependency whose version requirement no longer matches.
@@ -87,6 +97,10 @@ The workflow fails at once, and builds nothing, when the tag is not `v` followed
 | `maek-v0.2.0-aarch64-unknown-linux-musl.tar.gz` | Default features, static |
 | `maek-capture-v0.2.0-x86_64-unknown-linux-gnu.tar.gz` | The `capture` feature, linked to the system's libpcap |
 | `maek-capture-v0.2.0-aarch64-unknown-linux-gnu.tar.gz` | The `capture` feature, linked to the system's libpcap |
+| `maek-v0.2.0-aarch64-apple-darwin.tar.gz` | Default features, built on macOS 15 |
+| `maek-capture-v0.2.0-aarch64-apple-darwin.tar.gz` | The `capture` feature, linked to the libpcap macOS ships |
+
+`tools/package.sh` checks that each archive holds `maek`, LICENSE and README.md and nothing else, because macOS tar stores a file's extended attributes in an extra `._maek` member unless `COPYFILE_DISABLE` is set.
 
 When every build passes, the last job creates the release for the tag. Its notes are a fixed header that says which archive is for which system, followed by the notes that GitHub generates. A build that fails publishes nothing.
 
