@@ -290,8 +290,8 @@ mod tests {
     enum Camera {
         Open,
         /// Takes UDP, then sends sequence numbers 5, 6 and 8 from its RTP
-        /// port, and datagrams that are not the session's RTP: one from
-        /// another address, one to the RTCP port, and, when SETUP named
+        /// port, and datagrams that are not the session's RTP: on Linux one
+        /// from another address, one to the RTCP port, and, when SETUP named
         /// `server_port`, one from another port.
         Udp {
             server_port: bool,
@@ -432,9 +432,15 @@ mod tests {
                     let Camera::Udp { server_port } = camera else {
                         return;
                     };
-                    let port = sender.local_addr().unwrap().port();
-                    let elsewhere = UdpSocket::bind(("127.0.0.2", port)).await.unwrap();
-                    elsewhere.send_to(&rtp(1, 7, true), client).await.unwrap();
+                    // Only Linux puts the whole of 127.0.0.0/8 on its
+                    // loopback. macOS has 127.0.0.1 alone, so there the
+                    // camera has no second address to send from.
+                    #[cfg(target_os = "linux")]
+                    {
+                        let port = sender.local_addr().unwrap().port();
+                        let elsewhere = UdpSocket::bind(("127.0.0.2", port)).await.unwrap();
+                        elsewhere.send_to(&rtp(1, 7, true), client).await.unwrap();
+                    }
                     if server_port {
                         let other_port = UdpSocket::bind("127.0.0.1:0").await.unwrap();
                         other_port.send_to(&rtp(2, 7, true), client).await.unwrap();
@@ -612,6 +618,8 @@ mod tests {
         );
     }
 
+    /// Off Linux the camera sends nothing from another address, so there the
+    /// test leaves out that case and checks the rest.
     #[tokio::test(flavor = "multi_thread")]
     async fn over_udp_counts_only_the_servers_rtp() {
         for server_port in [true, false] {
