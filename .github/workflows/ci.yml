@@ -76,6 +76,8 @@ jobs:
         run: |
           cargo build --locked -p maek ${FEATURES:+--features "$FEATURES"}
           python3 tools/check_docs.py target/debug/maek
+      - name: Run and pack maek, as a release does
+        run: tools/package.sh target/debug/maek "maek-ci-${{ matrix.name }}" "$RUNNER_TEMP/dist"
 
   macos:
     name: macOS (${{ matrix.name }})
@@ -116,6 +118,8 @@ jobs:
         run: |
           cargo build --locked -p maek ${FEATURES:+--features "$FEATURES"}
           python3 tools/check_docs.py target/debug/maek
+      - name: Run and pack maek, as a release does
+        run: tools/package.sh target/debug/maek "maek-ci-${{ matrix.name }}" "$RUNNER_TEMP/dist"
 
   msrv:
     name: Minimum Rust version
