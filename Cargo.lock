@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "maek"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "maek-capture"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "etherparse",
  "maek-core",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "maek-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "maek-proto",
  "nix",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "maek-history"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "maek-core",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "maek-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "md-5",

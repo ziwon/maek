@@ -28,16 +28,21 @@
 
 Download a binary from the [latest release](https://github.com/ziwon/maek/releases/latest). The Linux `maek-` archives are static, so they need nothing installed. The `maek-capture-` ones also find and measure streams in captured traffic, and need libpcap (`libpcap0.8` on Debian and Ubuntu, and already on macOS).
 
+On Linux, where `uname -m` says `x86_64`:
+
 ```sh
 base=https://github.com/ziwon/maek/releases/latest/download
-curl -fsSLO $base/maek-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+name=maek-v0.1.1-x86_64-unknown-linux-musl
+curl -fsSLO $base/$name.tar.gz
 curl -fsSLO $base/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf maek-v0.1.0-x86_64-unknown-linux-musl.tar.gz
-sudo install maek-v0.1.0-x86_64-unknown-linux-musl/maek /usr/local/bin/
+tar -xzf $name.tar.gz
+sudo install $name/maek /usr/local/bin/
 ```
 
-Release v0.1.0 holds Linux archives alone. The next release adds `maek-<tag>-aarch64-apple-darwin.tar.gz` and `maek-capture-<tag>-aarch64-apple-darwin.tar.gz` for Apple Silicon, so until then macOS builds from source.
+On a Mac with Apple Silicon, swap the name for `maek-v0.1.1-aarch64-apple-darwin` and check it with `shasum -a 256 -c --ignore-missing SHA256SUMS`. The binary is not signed, so download it with `curl` as above. A copy a browser downloaded needs `xattr -d com.apple.quarantine maek` first.
+
+For an ARM64 Linux host, or to capture traffic, take the archive whose name matches: `aarch64-unknown-linux-musl`, or one of the `maek-capture-` pair.
 
 ### From source
 
@@ -130,7 +135,7 @@ $ maek --headless --events -c cameras.toml
 
 ## Status and limits
 
-- maek is early. Its version is 0.1.0.
+- maek is early. Its version is 0.1.1.
 - CI builds it and runs its tests on Linux and on macOS on Apple Silicon. On macOS nothing but the tests has run yet: no camera, and no real network.
 - Only Linux counts the packets the kernel drops at a socket. On macOS maek counts them as the stream's loss.
 - Live capture with `--capture` or `maek sense --interface` needs root. On Linux, `CAP_NET_RAW` and `CAP_NET_ADMIN` on the binary do instead.
