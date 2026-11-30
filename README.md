@@ -26,7 +26,20 @@
 
 ## Install
 
-maek builds from source with Cargo and Rust 1.89 or later. It is not on crates.io. In a clone of this repository, run:
+Download a Linux binary from the [latest release](https://github.com/ziwon/maek/releases/latest). The `maek-` archives are static, so they need nothing installed. The `maek-capture-` ones also find and measure streams in captured traffic, and need libpcap (`libpcap0.8` on Debian and Ubuntu).
+
+```sh
+base=https://github.com/ziwon/maek/releases/latest/download
+curl -fsSLO $base/maek-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+curl -fsSLO $base/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf maek-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+sudo install maek-v0.1.0-x86_64-unknown-linux-musl/maek /usr/local/bin/
+```
+
+### From source
+
+maek builds with Cargo and Rust 1.89 or later. It is not on crates.io. In a clone of this repository, run:
 
 ```sh
 cargo install --locked --path crates/maek
