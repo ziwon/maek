@@ -50,6 +50,15 @@ cp "$binary" "$scratch/$name/maek"
 cp "$root/LICENSE" "$root/README.md" "$scratch/$name/"
 mkdir -p "$out"
 # Written beside the archive and renamed, so a failed run leaves no partial archive.
-tar -czf "$out/.$name.tar.gz.part" -C "$scratch" "$name"
+# COPYFILE_DISABLE keeps macOS tar from storing the binary's extended
+# attributes in an extra ._maek member, and the check below catches a member
+# that gets in anyway.
+COPYFILE_DISABLE=1 tar -czf "$out/.$name.tar.gz.part" -C "$scratch" "$name"
+members=$(tar -tzf "$out/.$name.tar.gz.part" | sed -e "s|^$name/*||" -e '/^$/d' | LC_ALL=C sort)
+if [ "$members" != "$(printf 'LICENSE\nREADME.md\nmaek')" ]; then
+	echo "$name.tar.gz does not hold maek, LICENSE and README.md alone:" >&2
+	printf '%s\n' "$members" >&2
+	exit 1
+fi
 mv "$out/.$name.tar.gz.part" "$out/$name.tar.gz"
 echo "wrote $out/$name.tar.gz"
