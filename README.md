@@ -9,7 +9,7 @@
 <p align="center">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 <a href="Cargo.toml"><img src="https://img.shields.io/badge/rust-1.89%2B-orange" alt="Rust 1.89 or later"></a>
-<a href="#status-and-limits"><img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Platform: Linux"></a>
+<a href="#status-and-limits"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey" alt="Platform: Linux and macOS"></a>
 </p>
 
 ![maek's Streams view in a terminal. Six camera streams are sorted by health: studio-feed is down with 10.9% loss, lobby is degraded with 3.9% loss, and four streams are healthy. A meter at the top is split green, yellow and red, and a panel at the bottom charts lobby's bitrate, loss and jitter.](docs/assets/dashboard.svg)
@@ -26,7 +26,7 @@
 
 ## Install
 
-Download a Linux binary from the [latest release](https://github.com/ziwon/maek/releases/latest). The `maek-` archives are static, so they need nothing installed. The `maek-capture-` ones also find and measure streams in captured traffic, and need libpcap (`libpcap0.8` on Debian and Ubuntu).
+Download a binary from the [latest release](https://github.com/ziwon/maek/releases/latest). The Linux `maek-` archives are static, so they need nothing installed. The `maek-capture-` ones also find and measure streams in captured traffic, and need libpcap (`libpcap0.8` on Debian and Ubuntu, and already on macOS).
 
 ```sh
 base=https://github.com/ziwon/maek/releases/latest/download
@@ -37,6 +37,8 @@ tar -xzf maek-v0.1.0-x86_64-unknown-linux-musl.tar.gz
 sudo install maek-v0.1.0-x86_64-unknown-linux-musl/maek /usr/local/bin/
 ```
 
+Release v0.1.0 holds Linux archives alone. The next release adds `maek-<tag>-aarch64-apple-darwin.tar.gz` and `maek-capture-<tag>-aarch64-apple-darwin.tar.gz` for Apple Silicon, so until then macOS builds from source.
+
 ### From source
 
 maek builds with Cargo and Rust 1.89 or later. It is not on crates.io. In a clone of this repository, run:
@@ -45,7 +47,7 @@ maek builds with Cargo and Rust 1.89 or later. It is not on crates.io. In a clon
 cargo install --locked --path crates/maek
 ```
 
-This puts `maek` in `~/.cargo/bin`. To find and measure streams in captured traffic as well, build with the `capture` feature. It needs libpcap (`libpcap-dev` on Debian and Ubuntu).
+This puts `maek` in `~/.cargo/bin`. To find and measure streams in captured traffic as well, build with the `capture` feature. It needs libpcap (`libpcap-dev` on Debian and Ubuntu, and already on macOS).
 
 ```sh
 cargo install --locked --path crates/maek --features capture
@@ -129,8 +131,9 @@ $ maek --headless --events -c cameras.toml
 ## Status and limits
 
 - maek is early. Its version is 0.1.0.
-- It is tested on Linux only. Other systems keep no count of the packets the kernel drops at a socket, so there maek counts them as the stream's loss.
-- Live capture with `--capture` or `maek sense --interface` needs root, or `CAP_NET_RAW` and `CAP_NET_ADMIN` on the binary.
+- CI builds it and runs its tests on Linux and on macOS on Apple Silicon. On macOS nothing but the tests has run yet: no camera, and no real network.
+- Only Linux counts the packets the kernel drops at a socket. On macOS maek counts them as the stream's loss.
+- Live capture with `--capture` or `maek sense --interface` needs root. On Linux, `CAP_NET_RAW` and `CAP_NET_ADMIN` on the binary do instead.
 - A load test over loopback measured 400 `rtp://` streams of 3.95 Mbps each with no loss of maek's own, at about half a CPU core. It did not test a real network card, or find where maek stops. See [Performance](docs/performance.md#load-test).
 
 ## License
