@@ -300,6 +300,9 @@ mod tests {
         UdpHangsUp,
         /// Takes UDP, then sends [`OVERFLOW`] packets back to back without
         /// yielding, then one every 2 ms.
+        // Only the Linux-only drop-count test asks for this camera. A `cfg`
+        // would have to split the SETUP arm's pattern as well.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         UdpOverflow,
         /// Demands digest credentials for the user `admin`.
         Locked,

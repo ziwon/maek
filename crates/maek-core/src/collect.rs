@@ -135,6 +135,8 @@ mod testing {
     }
 
     /// The next `count` observations, oldest first.
+    // Only the drop-count tests use it, and only Linux runs those.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub async fn take(mut inbox: Inbox, count: usize) -> Vec<Observation> {
         let mut observations = Vec::new();
         for _ in 0..count {
@@ -148,6 +150,8 @@ mod testing {
     /// Checks what a collector reported around a burst that overflowed its
     /// socket: one window says the receiver dropped packets, the window after
     /// it is measured, and no measurement counts the drops as loss.
+    // Only Linux counts the drops, so only Linux can check this.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn assert_drops_are_not_loss(observations: &[Observation]) {
         let dropped = Observation::Unmeasured(Unmeasured::ReceiverDropped);
         let at = observations

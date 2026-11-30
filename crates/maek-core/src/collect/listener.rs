@@ -246,12 +246,12 @@ mod os {
     }
 }
 
-#[cfg(test)]
+// Only Linux publishes the limit the buffer is checked against.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     /// Linux grants what a socket asks for, up to `net.core.rmem_max`.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_buffer_granted_is_what_linux_allows() {
         let limit: usize = std::fs::read_to_string("/proc/sys/net/core/rmem_max")
