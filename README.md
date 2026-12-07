@@ -32,7 +32,7 @@ On Linux, where `uname -m` says `x86_64`:
 
 ```sh
 base=https://github.com/ziwon/maek/releases/latest/download
-name=maek-v0.1.1-x86_64-unknown-linux-musl
+name=maek-v0.1.2-x86_64-unknown-linux-musl
 curl -fsSLO $base/$name.tar.gz
 curl -fsSLO $base/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
@@ -40,7 +40,7 @@ tar -xzf $name.tar.gz
 sudo install $name/maek /usr/local/bin/
 ```
 
-On a Mac with Apple Silicon, swap the name for `maek-v0.1.1-aarch64-apple-darwin` and check it with `shasum -a 256 -c --ignore-missing SHA256SUMS`. The binary is not signed, so download it with `curl` as above. A copy a browser downloaded needs `xattr -d com.apple.quarantine maek` first.
+On a Mac with Apple Silicon, swap the name for `maek-v0.1.2-aarch64-apple-darwin` and check it with `shasum -a 256 -c --ignore-missing SHA256SUMS`. The binary is not signed, so download it with `curl` as above. A copy a browser downloaded needs `xattr -d com.apple.quarantine maek` first.
 
 For an ARM64 Linux host, or to capture traffic, take the archive whose name matches: `aarch64-unknown-linux-musl`, or one of the `maek-capture-` pair.
 
@@ -135,7 +135,7 @@ $ maek --headless --events -c cameras.toml
 
 ## Status and limits
 
-- maek is early. Its version is 0.1.1.
+- maek is early. Its version is 0.1.2.
 - CI builds it and runs its tests on Linux and on macOS on Apple Silicon. On macOS nothing but the tests has run yet: no camera, and no real network.
 - Only Linux counts the packets the kernel drops at a socket. On macOS maek counts them as the stream's loss.
 - Live capture with `--capture` or `maek sense --interface` needs root. On Linux, `CAP_NET_RAW` and `CAP_NET_ADMIN` on the binary do instead.

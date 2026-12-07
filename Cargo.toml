@@ -3,17 +3,17 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.89"
 description = "top for RTSP/RTP streams"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-maek-proto = { path = "crates/maek-proto", version = "0.1.1" }
-maek-core = { path = "crates/maek-core", version = "0.1.1" }
-maek-capture = { path = "crates/maek-capture", version = "0.1.1" }
-maek-history = { path = "crates/maek-history", version = "0.1.1" }
+maek-proto = { path = "crates/maek-proto", version = "0.1.2" }
+maek-core = { path = "crates/maek-core", version = "0.1.2" }
+maek-capture = { path = "crates/maek-capture", version = "0.1.2" }
+maek-history = { path = "crates/maek-history", version = "0.1.2" }
 
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
