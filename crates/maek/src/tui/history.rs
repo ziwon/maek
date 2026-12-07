@@ -1,18 +1,27 @@
 //! The history view: each monitored stream's downtime and incidents over the
 //! last day, week and month, read from the history off the draw path.
+//!
+//! A column every stream leaves at zero is left out, and the panel's border
+//! says in words what the column would have said, because these numbers are
+//! a settled read of the past and a screen of `0s` tells the user nothing.
+//! The Streams view keeps its columns instead: a measurement missing now
+//! arrives with the next observation, and a table whose columns moved every
+//! interval would cost the reader more than a column of dashes does.
 
 use std::iter;
 use std::time::{Duration, SystemTime};
 
 use jiff::tz::TimeZone;
-use maek_core::monitor::{Monitor, StreamState};
+use maek_core::monitor::Monitor;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use unicode_width::UnicodeWidthStr;
+
 use super::Ui;
-use super::chrome::{clock, local_date};
+use super::chrome::{self, clock, local_date};
 use super::streams;
 use super::table::{self, Column};
 use super::theme::Theme;
@@ -81,6 +90,151 @@ impl Past {
             _ => None,
         }
     }
+
+    /// The summaries the view draws, while it has a read to draw.
+    fn read(&self) -> Option<&[StreamHistory]> {
+        match &self.shown {
+            Shown::Read { streams, .. } => Some(streams),
+            _ => None,
+        }
+    }
+}
+
+/// How many numbers the view holds for each stream: downtime and incidents
+/// over each of [`history::WINDOWS`], then its last incident.
+const NUMBERS: usize = 2 * history::WINDOWS.len() + 1;
+
+/// One number in the History view: a value maek read, a zero it read, or a
+/// stream it has not read yet.
+enum Figure {
+    Read(String),
+    Zero(String),
+    Unread,
+}
+
+impl Figure {
+    fn of(text: String, zero: bool) -> Self {
+        if zero {
+            Self::Zero(text)
+        } else {
+            Self::Read(text)
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Self::Read(text) | Self::Zero(text) => text,
+            Self::Unread => chrome::MISSING,
+        }
+    }
+
+    /// The number as the view draws it: what maek read plainly, and what it
+    /// read as nothing dim.
+    fn span(&self, theme: Theme) -> Span<'static> {
+        let style = match self {
+            Self::Read(_) => Style::new(),
+            Self::Zero(_) | Self::Unread => theme.absent(),
+        };
+        Span::styled(self.text().to_owned(), style)
+    }
+}
+
+/// Each listed stream's name and its [`NUMBERS`] numbers, in the Streams
+/// view's order.
+fn rows(
+    monitor: &Monitor,
+    order: &[usize],
+    read: &[StreamHistory],
+    local: impl Fn(SystemTime) -> String,
+) -> Vec<(String, Vec<Figure>)> {
+    order
+        .iter()
+        .map(|&index| {
+            let stream = &monitor.streams()[index];
+            let read = read.iter().find(|read| read.stream == stream.spec.id);
+            (stream.spec.name.clone(), figures(read, &local))
+        })
+        .collect()
+}
+
+/// A stream's numbers, or [`Figure::Unread`] for each where the history has
+/// nothing on it yet.
+fn figures(read: Option<&StreamHistory>, local: impl Fn(SystemTime) -> String) -> Vec<Figure> {
+    let Some(read) = read else {
+        return (0..NUMBERS).map(|_| Figure::Unread).collect();
+    };
+    let mut figures = Vec::with_capacity(NUMBERS);
+    for summary in &read.windows {
+        let down = history::downtime(summary);
+        figures.push(Figure::of(crate::short_duration(down), down.is_zero()));
+        figures.push(Figure::of(
+            summary.incidents.to_string(),
+            summary.incidents == 0,
+        ));
+    }
+    figures.push(match read.last_incident() {
+        Some(at) => Figure::Read(local(at)),
+        None => Figure::Zero(chrome::MISSING.to_owned()),
+    });
+    figures
+}
+
+/// Which number columns the view shows: all but those every stream leaves
+/// at a zero maek read, since a column of zeros says nothing that the
+/// panel's border cannot say in words. A stream maek has not read yet keeps
+/// every column, because nothing read is not a zero.
+fn shown(rows: &[(String, Vec<Figure>)]) -> [bool; NUMBERS] {
+    let mut shown = [true; NUMBERS];
+    for (column, shown) in shown.iter_mut().enumerate() {
+        let zero =
+            |(_, figures): &(String, Vec<Figure>)| matches!(figures[column], Figure::Zero(_));
+        *shown = rows.is_empty() || !rows.iter().all(zero);
+    }
+    shown
+}
+
+/// The items of `all` whose column the view shows.
+fn kept<T>(all: impl Iterator<Item = T>, shown: [bool; NUMBERS]) -> impl Iterator<Item = T> {
+    all.zip(shown)
+        .filter(|(_, shown)| *shown)
+        .map(|(item, _)| item)
+}
+
+/// Why the view left columns out, in the panel's own voice: the widest
+/// window it has no downtime for, and the widest it has no incident for.
+/// The last incident goes with the incidents, which explain it.
+fn left_out(shown: [bool; NUMBERS]) -> Option<String> {
+    let widest = |offset: usize| {
+        (0..history::WINDOWS.len())
+            .take_while(|window| !shown[2 * window + offset])
+            .last()
+            .map(|window| history::WINDOWS[window].1)
+    };
+    match (widest(0), widest(1)) {
+        (Some(window), Some(same)) if window == same => {
+            Some(format!("no downtime or incident in {window}"))
+        }
+        (Some(down), Some(incidents)) => Some(format!(
+            "no downtime in {down} ─ no incident in {incidents}"
+        )),
+        (Some(down), None) => Some(format!("no downtime in {down}")),
+        (None, Some(incidents)) => Some(format!("no incident in {incidents}")),
+        (None, None) => None,
+    }
+}
+
+/// What the Views panel's border says about the History view: which columns
+/// it left out and why, then the time its numbers reach.
+pub fn note(monitor: &Monitor, ui: &Ui, now: SystemTime, zone: &TimeZone) -> Option<String> {
+    let (as_of, read) = (ui.past.as_of()?, ui.past.read()?);
+    let today = local_date(now, zone);
+    let order = streams::order(monitor.streams(), ui.sort);
+    let rows = rows(monitor, &order, read, |at| clock(at, zone, today));
+    let as_of = format!("as of {}", clock(as_of, zone, today));
+    Some(match left_out(shown(&rows)) {
+        Some(reason) => format!("{reason} ─ {as_of}"),
+        None => as_of,
+    })
 }
 
 /// One row per monitored stream, in the Streams view's order and selection,
@@ -117,73 +271,53 @@ pub fn render(
 
     let order = streams::order(monitor.streams(), ui.sort);
     let today = local_date(now, zone);
-    let rows: Vec<Vec<Span>> = order
-        .iter()
-        .map(|&index| {
-            let stream = &monitor.streams()[index];
-            let read = streams_read
-                .iter()
-                .find(|read| read.stream == stream.spec.id);
-            row(stream, read, |at| clock(at, zone, today), theme)
-        })
-        .collect();
+    let rows = rows(monitor, &order, streams_read, |at| clock(at, zone, today));
+    let shown = shown(&rows);
 
     let last = if zone.is_unknown() {
         "LAST INCIDENT (UTC)"
     } else {
         "LAST INCIDENT"
     };
-    let last_width = rows.iter().filter_map(|row| row.last()).map(Span::width);
+    let last_width = rows
+        .iter()
+        .filter_map(|(_, figures)| figures.last())
+        .map(|figure| figure.text().width());
     let names = streams::names(monitor.streams());
-    let windows = history::window_columns().enumerate().map(|(index, title)| {
-        let column = Column::right(title.clone(), title.len() as u16);
-        match index / 2 {
-            0 => column,
-            window => column.drop((history::WINDOWS.len() - window) as u8),
-        }
-    });
-    let columns: Vec<Column> = iter::once(Column::left("NAME", table::name_width("NAME", names)))
-        .chain(windows)
+    let numbers = history::window_columns()
+        .enumerate()
+        .map(|(index, title)| {
+            let column = Column::right(title.clone(), title.len() as u16);
+            match index / 2 {
+                0 => column,
+                window => column.drop((history::WINDOWS.len() - window) as u8),
+            }
+        })
         .chain(iter::once(Column::left(
             last,
             last_width.chain([last.len()]).max().unwrap_or(0) as u16,
-        )))
+        )));
+    let columns: Vec<Column> = iter::once(Column::left("NAME", table::name_width("NAME", names)))
+        .chain(kept(numbers, shown))
+        .collect();
+    let cells: Vec<Vec<Span>> = rows
+        .iter()
+        .map(|(name, figures)| {
+            iter::once(name_cell(name, figures, theme))
+                .chain(kept(figures.iter(), shown).map(|figure| figure.span(theme)))
+                .collect()
+        })
         .collect();
     let selected_row = order.iter().position(|&index| index == ui.selected);
-    table::render(frame, area, &columns, &rows, selected_row, theme);
+    table::render(frame, area, &columns, &cells, selected_row, theme);
 }
 
-/// The stream's row, with `—` where the history has nothing on it yet. What
-/// is zero is dim, and so is the name of a stream that had no trouble, so
-/// the eye finds the streams that had some.
-fn row(
-    stream: &StreamState,
-    read: Option<&StreamHistory>,
-    local: impl Fn(SystemTime) -> String,
-    theme: Theme,
-) -> Vec<Span<'static>> {
-    let quiet = |text: String, zero: bool| {
-        let style = if zero { theme.absent() } else { Style::new() };
-        Span::styled(text, style)
-    };
-    let Some(read) = read else {
-        let unread = iter::repeat_n("—".to_owned(), 2 * history::WINDOWS.len() + 1);
-        let cells = iter::once(stream.spec.name.clone()).chain(unread);
-        return cells.map(|text| quiet(text, true)).collect();
-    };
-    let mut cells = Vec::new();
-    for summary in &read.windows {
-        let down = history::downtime(summary);
-        cells.push(quiet(crate::short_duration(down), down.is_zero()));
-        cells.push(quiet(summary.incidents.to_string(), summary.incidents == 0));
-    }
-    let last = read.last_incident();
-    cells.push(quiet(last.map_or("—".into(), local), last.is_none()));
-    let calm = read
-        .windows
+/// The stream's name, dim while nothing happened to it, so that the eye
+/// finds the streams something did happen to.
+fn name_cell(name: &str, figures: &[Figure], theme: Theme) -> Span<'static> {
+    let calm = !figures
         .iter()
-        .all(|summary| history::downtime(summary).is_zero() && summary.incidents == 0);
-    iter::once(quiet(stream.spec.name.clone(), calm))
-        .chain(cells)
-        .collect()
+        .any(|figure| matches!(figure, Figure::Read(_)));
+    let style = if calm { theme.absent() } else { Style::new() };
+    Span::styled(name.to_owned(), style)
 }

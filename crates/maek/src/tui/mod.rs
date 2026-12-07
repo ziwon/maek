@@ -394,7 +394,8 @@ fn draw(
     }
     frame.render_widget(Text::from(notices), areas.notices);
 
-    let note = views_note(ui, now, zone).map_or_else(Vec::new, |note| chrome::note(note, theme));
+    let note =
+        views_note(ui, monitor, now, zone).map_or_else(Vec::new, |note| chrome::note(note, theme));
     let tabs = chrome::tabs(ui.view, theme);
     let inside = panels::panel(frame, areas.views, tabs, Note::Aside(note), theme);
     // A cell of space keeps the selection bar off the border.
@@ -427,8 +428,9 @@ fn draw(
 }
 
 /// What the Views panel's border says about the view in it: the Streams
-/// order, how far Events is scrolled, or the time the History numbers reach.
-fn views_note(ui: &Ui, now: SystemTime, zone: &TimeZone) -> Option<String> {
+/// order, how far Events is scrolled, or which columns History left out and
+/// the time its numbers reach.
+fn views_note(ui: &Ui, monitor: &Monitor, now: SystemTime, zone: &TimeZone) -> Option<String> {
     match ui.view {
         View::Streams => Some(format!("by {}", ui.sort.label())),
         View::Detail => None,
@@ -440,10 +442,6 @@ fn views_note(ui: &Ui, now: SystemTime, zone: &TimeZone) -> Option<String> {
             };
             (ui.events_scroll > 0).then(|| format!("{} newer {changes} above", ui.events_scroll))
         }
-        View::History => {
-            let today = chrome::local_date(now, zone);
-            let as_of = ui.past.as_of()?;
-            Some(format!("as of {}", chrome::clock(as_of, zone, today)))
-        }
+        View::History => history::note(monitor, ui, now, zone),
     }
 }

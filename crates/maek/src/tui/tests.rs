@@ -2302,6 +2302,100 @@ fn history_view_lists_each_stream_in_the_streams_order_and_selection() {
     );
 }
 
+/// The column titles of the view's table, as one line.
+fn titles(screen: &[String]) -> String {
+    let (header, _) = table(screen, "NAME");
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn history_leaves_out_the_columns_every_stream_leaves_at_zero() {
+    let mut tui = Tui::cameras();
+    tui.width = 108;
+    tui.record_history(before(60));
+    let _ = tui.type_keys("4");
+
+    // With nothing recorded against any stream, every number column reads
+    // zero, which is a screen of nothing. The border says what the columns
+    // would have said.
+    let screen = tui.history_read(noon());
+    assert_eq!(titles(&screen), "NAME");
+    assert_eq!(rows(&screen, "NAME"), ["lobby", "dock", "garage"]);
+    let border = tui.border(noon());
+    assert!(
+        border.ends_with(" no downtime or incident in 30D ─ as of 13:05:06 ─╮"),
+        "{border}"
+    );
+
+    // A degraded stream is an incident with no downtime, so the incident
+    // columns come back and the downtime ones stay out.
+    tui.observe("lobby", measured(4000.0, 3.0), after(1));
+    let _ = tui.type_keys("14");
+    let screen = tui.history_read(after(2));
+    assert_eq!(
+        titles(&screen),
+        "NAME 24H INCIDENTS 7D INCIDENTS 30D INCIDENTS LAST INCIDENT"
+    );
+    assert_eq!(
+        rows(&screen, "NAME"),
+        ["lobby 1 1 1 13:05:07", "dock 0 0 0 —", "garage 0 0 0 —"]
+    );
+    let border = tui.border(after(2));
+    assert!(
+        border.ends_with(" no downtime in 30D ─ as of 13:05:08 ─╮"),
+        "{border}"
+    );
+
+    // Downtime of its own brings every column back, and the border says
+    // only how far the numbers reach.
+    tui.observe(
+        "lobby",
+        Observation::Unreachable(Unreachable::Timeout),
+        after(3),
+    );
+    let _ = tui.type_keys("14");
+    let screen = tui.history_read(after(10));
+    assert_eq!(
+        titles(&screen),
+        "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT"
+    );
+    assert_eq!(rows(&screen, "NAME")[0], "lobby 7s 1 7s 1 7s 1 13:05:07");
+    let border = tui.border(after(10));
+    assert!(border.ends_with(" as of 13:05:16 ─╮"), "{border}");
+}
+
+#[test]
+fn history_names_the_window_whose_columns_it_left_out() {
+    let mut tui = Tui::cameras();
+    tui.width = 108;
+    tui.record_history(before(4 * 86_400));
+    tui.observe("lobby", measured(4000.0, 0.1), before(4 * 86_400));
+    tui.observe(
+        "lobby",
+        Observation::Unreachable(Unreachable::Timeout),
+        before(3 * 86_400),
+    );
+    tui.observe("lobby", measured(4000.0, 0.1), before(3 * 86_400 - 60));
+    let _ = tui.type_keys("4");
+
+    // The incident is three days old, so the day's columns say nothing
+    // while the week's and the month's hold it.
+    let screen = tui.history_read(noon());
+    assert_eq!(
+        titles(&screen),
+        "NAME 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT"
+    );
+    assert_eq!(
+        rows(&screen, "NAME")[0],
+        "lobby 1m 1 1m 1 2026-11-25 13:05:06"
+    );
+    let border = tui.border(noon());
+    assert!(
+        border.ends_with(" no downtime or incident in 24H ─ as of 13:05:06 ─╮"),
+        "{border}"
+    );
+}
+
 #[test]
 fn history_view_shows_dashes_for_a_stream_it_has_not_read_yet() {
     let mut tui = Tui::cameras();
@@ -2313,11 +2407,20 @@ fn history_view_shows_dashes_for_a_stream_it_has_not_read_yet() {
     let _ = tui.type_keys("rtp://239.1.1.9:5004 yard");
     let _ = tui.press([KeyCode::Enter]);
     let _ = tui.type_keys("4");
-    assert_eq!(rows(&tui.view(noon()), "NAME")[3], "yard — — — — — — —");
+    // A stream maek has not read keeps every column, since nothing read is
+    // not a zero, and the border claims nothing about the streams.
+    let screen = tui.view(noon());
     assert_eq!(
-        rows(&tui.history_read(after(1)), "NAME")[3],
-        "yard 0s 0 0s 0 0s 0 —"
+        titles(&screen),
+        "NAME 24H DOWN 24H INCIDENTS 7D DOWN 7D INCIDENTS 30D DOWN 30D INCIDENTS LAST INCIDENT"
     );
+    assert_eq!(rows(&screen, "NAME")[3], "yard — — — — — — —");
+    let border = tui.border(noon());
+    assert!(border.ends_with(" as of 13:05:06 ─╮"), "{border}");
+    // Once it is read and found quiet like the rest, the columns go.
+    let screen = tui.history_read(after(1));
+    assert_eq!(titles(&screen), "NAME");
+    assert_eq!(rows(&screen, "NAME")[3], "yard");
 }
 
 #[test]
@@ -2327,7 +2430,7 @@ fn history_view_reads_when_opened_and_every_five_seconds_while_open() {
     tui.observe("lobby", measured(4000.0, 0.1), noon());
     let _ = tui.type_keys("4");
     let lobby = |screen: Vec<String>| rows(&screen, "NAME")[0].clone();
-    assert_eq!(lobby(tui.history_read(noon())), "lobby 0s 0 0s 0 0s 0 —");
+    assert_eq!(lobby(tui.history_read(noon())), "lobby");
 
     tui.observe(
         "lobby",
@@ -3131,7 +3234,11 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
 fn a_narrow_history_view_drops_the_widest_window_first() {
     let mut tui = Tui::cameras();
     tui.record_history(before(60));
-    tui.observe("lobby", measured(4000.0, 3.0), before(30));
+    tui.observe(
+        "lobby",
+        Observation::Unreachable(Unreachable::Timeout),
+        before(30),
+    );
     let _ = tui.type_keys("4");
     tui.history_read(noon());
     for (width, titles) in [

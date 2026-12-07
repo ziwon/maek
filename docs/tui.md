@@ -94,6 +94,8 @@ While Events is scrolled, new changes leave the rows on screen where they are, a
 
 History reads the [history file](history.md) when you select it, and every 5 s while it shows. The Views panel's border says what time its numbers reach (`as of 18:49:30`). A stream added since the last read shows `—` until the next read. With history off, the view says so.
 
+A column that every stream leaves at zero is left out, and the border says what it would have said: `no downtime in 30D` where nothing was down, `no incident in 7D`, or `no downtime or incident in 30D` on a site that has been quiet all month. The window named is the widest one with nothing in it, so `no downtime or incident in 24H` means the day is clear while the week still has something. A stream maek has not read yet keeps every column, since nothing read is not a zero.
+
 ## Keys
 
 | Key | Where | Action |
