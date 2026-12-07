@@ -53,7 +53,7 @@ In the rows, healthy streams recede so that the ones in trouble stand out. A hea
 
 A figure maek did not measure is dim, never a health colour, so colour on a number always means maek measured something there. A zero it did measure keeps its health: 0.0% loss on a stream maek is watching is health, while `0s` of downtime with no incident is an absence.
 
-The colours are the terminal's own named colours. Every state keeps its symbol and its word, so nothing depends on colour alone. A bar `▌` marks the selected row.
+The colours are the terminal's own named colours. Every state keeps its symbol and its word, so nothing depends on colour alone. A bar `▌` marks the selected row, and each of its cells sits on a ground a shade above the panel's while the gutters between them stay on the panel's, so the row reads as the values it holds. With `NO_COLOR` there is no second ground, and the bar and the bold name mark the row alone.
 
 With `NO_COLOR` set, maek draws no colour, only bold and dim:
 

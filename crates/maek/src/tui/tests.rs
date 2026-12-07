@@ -2680,6 +2680,75 @@ fn a_count_of_nothing_is_dim() {
     assert_eq!(style_at(&buffer, 0, "0 streams"), dim);
 }
 
+/// The runs of cells in row `y` that sit on a raised ground, each as its
+/// first column and how many cells it covers.
+fn ground_runs(buffer: &Buffer, y: u16) -> Vec<(u16, u16)> {
+    let mut runs: Vec<(u16, u16)> = Vec::new();
+    for x in 0..buffer.area.width {
+        if buffer[(x, y)].bg == Color::Reset {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((start, width)) if *start + *width == x => *width += 1,
+            _ => runs.push((x, 1)),
+        }
+    }
+    runs
+}
+
+#[test]
+fn the_selected_row_puts_each_of_its_cells_on_a_raised_ground() {
+    let mut tui = site();
+    tui.width = 108;
+    let buffer = tui.view_buffer(noon());
+    let screen = lines(&buffer);
+    let (header, _) = table(&screen, "NAME");
+    let titles: Vec<&str> = header.split_whitespace().collect();
+    let y = row_of(&screen, "lobby");
+
+    // One run of ground per column, the loss bar's untitled one included,
+    // so the row reads as its values and not as one stripe.
+    let runs = ground_runs(&buffer, y);
+    assert_eq!(runs.len(), titles.len() + 1, "{runs:?}");
+    for title in &titles {
+        let x = header.find(title).unwrap() as u16;
+        let covered = |&(start, width): &(u16, u16)| (start..start + width).contains(&x);
+        assert!(runs.iter().any(covered), "{title} not on the ground");
+    }
+
+    // The bar and the gutter beside it keep the panel's own ground, and so
+    // do the column titles and every row the selection is not on.
+    assert_eq!(buffer[(0, y)].symbol(), "▌");
+    assert_eq!(buffer[(0, y)].fg, Color::Cyan);
+    for x in 0..3 {
+        assert_eq!(buffer[(x, y)].bg, Color::Reset, "gutter cell {x}");
+    }
+    assert!(ground_runs(&buffer, y - 1).is_empty());
+    assert!(ground_runs(&buffer, row_of(&screen, "studio-feed")).is_empty());
+
+    // The row keeps its health and its name still names it.
+    assert_eq!(
+        style_of(&buffer, "lobby", "lobby"),
+        (Color::Yellow, Modifier::BOLD)
+    );
+    assert_eq!(
+        style_of(&buffer, "lobby", "3.9%"),
+        (Color::Yellow, Modifier::empty())
+    );
+
+    // With no colour there is no second ground to raise it onto, so the bar
+    // and the bold name carry the selection.
+    tui.theme = Theme::new(false);
+    let buffer = tui.view_buffer(noon());
+    let y = row_of(&lines(&buffer), "lobby");
+    assert!(ground_runs(&buffer, y).is_empty());
+    assert_eq!(buffer[(0, y)].symbol(), "▌");
+    assert_eq!(
+        style_of(&buffer, "lobby", "lobby"),
+        (Color::Reset, Modifier::BOLD)
+    );
+}
+
 /// The loss bar's eight cells in the row of `name`.
 fn loss_bar(screen: &[String], name: &str) -> String {
     let (header, _) = table(screen, "NAME");

@@ -121,8 +121,9 @@ fn layout(columns: &[Column], width: u16) -> Vec<Option<(u16, u16)>> {
 }
 
 /// Draws the column titles over `rows`, which hold one span per column, and
-/// scrolls so that the `selected` row shows. That row gets the bar and a
-/// bold first cell. The table keeps a cell of margin at the right.
+/// scrolls so that the `selected` row shows. That row gets the bar, a bold
+/// first cell, and a raised ground under each of its cells. The table keeps
+/// a cell of margin at the right.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
@@ -153,11 +154,23 @@ pub fn render(
             continue;
         }
         buffer.set_span(area.x, y, &Span::styled("▌", theme.accent()), 1);
+        raise(buffer, area, y, &placed, theme);
         let mut row = row.clone();
         if let Some(first) = row.first_mut() {
             first.style = theme.selected(first.style);
         }
         put(buffer, area, y, columns, &placed, &row);
+    }
+}
+
+/// Lifts each cell of the selected row onto its own ground and leaves the
+/// gutters between them on the panel's, so that the row reads as the values
+/// it holds. The cells are painted before their text, which keeps its own
+/// colour over the ground.
+fn raise(buffer: &mut Buffer, area: Rect, y: u16, placed: &[Option<(u16, u16)>], theme: Theme) {
+    for (x, width) in placed.iter().flatten().copied() {
+        let cell = Rect::new(area.x + GUTTER + x, y, width, 1);
+        buffer.set_style(cell.intersection(area), theme.ground());
     }
 }
 

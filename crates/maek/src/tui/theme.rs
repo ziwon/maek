@@ -24,7 +24,8 @@ use ratatui::style::{Color, Modifier, Style};
 use super::chrome::symbol;
 
 /// The 16 named terminal colours, so the terminal's own palette applies, or
-/// with `NO_COLOR` only bold and dim.
+/// with `NO_COLOR` only bold and dim. The one exception is the selected
+/// row's ground, which no named colour can give.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     color: bool,
@@ -123,6 +124,21 @@ impl Theme {
     /// ui. What the eye should follow: the bar that marks the selected row.
     pub fn accent(self) -> Style {
         self.fg(Color::Cyan)
+    }
+
+    /// ui. The ground under each cell of the selected row, which the gutters
+    /// between the cells do not take, so that the row reads as a set of
+    /// values rather than one stripe. No named colour means "a shade above
+    /// the terminal's own ground", so this one is a fixed near-black gray,
+    /// which lifts the row on a dark terminal and keeps every status colour
+    /// legible on it. Where it does not show, the bar and the bold name
+    /// still mark the row.
+    pub fn ground(self) -> Style {
+        if self.color {
+            Style::new().bg(Color::Indexed(236))
+        } else {
+            Style::new()
+        }
     }
 
     /// series. A measured value drawn over time, such as the total bitrate's
