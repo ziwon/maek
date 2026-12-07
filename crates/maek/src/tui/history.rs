@@ -175,8 +175,11 @@ fn figures(read: Option<&StreamHistory>, local: impl Fn(SystemTime) -> String) -
     };
     let mut figures = Vec::with_capacity(NUMBERS);
     for summary in &read.windows {
+        // The column counts in whole seconds, so downtime it draws as `0s`
+        // is a zero to it, and the note that stands in for the column says
+        // what the column would have said.
         let down = history::downtime(summary);
-        figures.push(Figure::of(crate::short_duration(down), down.is_zero()));
+        figures.push(Figure::of(crate::short_duration(down), down.as_secs() == 0));
         figures.push(Figure::of(
             summary.incidents.to_string(),
             summary.incidents == 0,
