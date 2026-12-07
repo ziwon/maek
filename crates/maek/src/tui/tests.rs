@@ -2482,6 +2482,17 @@ fn styles(buffer: &Buffer, y: u16, x: u16) -> Vec<(Color, Modifier)> {
         .collect()
 }
 
+/// Each cell of `name`'s table row that draws something, as its symbol and
+/// its style.
+fn row_cells(buffer: &Buffer, name: &str) -> Vec<(String, (Color, Modifier))> {
+    let y = row_of(&lines(buffer), name);
+    (3..buffer.area.width)
+        .map(|x| &buffer[(x, y)])
+        .filter(|cell| !cell.symbol().trim().is_empty())
+        .map(|cell| (cell.symbol().to_owned(), (cell.fg, cell.modifier)))
+        .collect()
+}
+
 /// The line of the table row that names `name`.
 fn row_of(screen: &[String], name: &str) -> u16 {
     let named = |line: &String| {
@@ -2521,16 +2532,22 @@ fn healthy_rows_recede_and_problem_rows_take_the_colour_of_their_health() {
     let buffer = tui.view_buffer(noon());
     let screen = lines(&buffer);
     assert!(line(&screen, "attic").contains("? unknown"));
+    let dim = (Color::Reset, Modifier::DIM);
     for (name, style) in [
         ("lobby", (Color::Yellow, Modifier::empty())),
         ("parking-north", (Color::Magenta, Modifier::empty())),
-        ("parking-south", (Color::Reset, Modifier::DIM)),
-        ("loading-dock", (Color::Reset, Modifier::DIM)),
+        ("parking-south", dim),
+        ("loading-dock", dim),
         ("server-room", (Color::DarkGray, Modifier::empty())),
         ("studio-feed", (Color::Red, Modifier::empty())),
     ] {
-        let cells = styles(&buffer, row_of(&screen, name), 3);
-        assert!(cells.iter().all(|&cell| cell == style), "{name}: {cells:?}");
+        // The row wears its health, except the figures it never measured.
+        let cells = row_cells(&buffer, name);
+        let worn = |(symbol, cell): &(String, (Color, Modifier))| match symbol.as_str() {
+            "—" => *cell == dim,
+            _ => *cell == style,
+        };
+        assert!(cells.iter().all(worn), "{name}: {cells:?}");
     }
 }
 
@@ -2564,6 +2581,103 @@ fn the_selected_row_has_a_bar_and_a_bold_name_in_the_colour_of_its_health() {
         let reversed = |cell: &ratatui::buffer::Cell| cell.modifier.contains(Modifier::REVERSED);
         assert!(!buffer.content().iter().any(reversed));
     }
+}
+
+/// The style of the first cell of `text` in the row that names `name`.
+fn style_of(buffer: &Buffer, name: &str, text: &str) -> (Color, Modifier) {
+    let y = row_of(&lines(buffer), name);
+    let (fg, _, modifier) = style_at(buffer, usize::from(y), text);
+    (fg, modifier)
+}
+
+#[test]
+fn a_figure_maek_did_not_measure_is_dim_rather_than_its_health_colour() {
+    let mut tui = Tui::new(&[
+        ("gone", "rtsp://cam-1/live"),
+        ("quiet", "rtsp://cam-2/live"),
+        ("jittery", "rtsp://cam-3/live"),
+        ("held", "rtsp://cam-4/live"),
+        ("fresh", "rtsp://cam-5/live"),
+    ]);
+    tui.width = 108;
+    tui.observe("gone", measured(1008.0, 13.3), noon());
+    tui.observe(
+        "quiet",
+        Observation::Unmeasured(Unmeasured::NoPackets),
+        noon(),
+    );
+    tui.observe("jittery", rough(0.0, 100.0), noon());
+    tui.observe("held", measured(900.0, 0.1), noon());
+    let _ = tui.type_keys("jjjp");
+    let buffer = tui.view_buffer(noon());
+    let dim = (Color::Reset, Modifier::DIM);
+
+    // A figure the stream measured wears that stream's health, a zero of
+    // its own included, since 0.0% loss is health and not an absence.
+    assert_eq!(
+        style_of(&buffer, "gone", "13.3%"),
+        (Color::Red, Modifier::empty())
+    );
+    assert_eq!(
+        style_of(&buffer, "jittery", "0.0%"),
+        (Color::Yellow, Modifier::empty())
+    );
+    // A figure it did not measure says nothing, so it takes no colour at
+    // all, however the row it sits in is doing.
+    assert_eq!(style_of(&buffer, "quiet", "—"), dim);
+    assert_eq!(style_of(&buffer, "held", "—"), dim);
+    assert_eq!(style_of(&buffer, "fresh", "—"), dim);
+    assert_eq!(
+        style_of(&buffer, "quiet", "◌ unmeasured"),
+        (Color::Magenta, Modifier::empty())
+    );
+    assert_eq!(
+        style_of(&buffer, "held", "⏸ paused"),
+        (Color::DarkGray, Modifier::empty())
+    );
+
+    // The Selected stream panel and Detail write their figures the same way.
+    let buffer = tui.buffer(noon());
+    let panel = lines(&buffer)
+        .iter()
+        .position(|line| line.contains("loss —"))
+        .expect("no unmeasured panel");
+    assert_eq!(style_at(&buffer, panel, "—").2, Modifier::DIM);
+    let _ = tui.type_keys("2");
+    let buffer = tui.view_buffer(noon());
+    let heading = lines(&buffer)
+        .iter()
+        .position(|line| line.starts_with(" bitrate "))
+        .unwrap();
+    assert_eq!(style_at(&buffer, heading, "—").2, Modifier::DIM);
+}
+
+#[test]
+fn a_count_of_nothing_is_dim() {
+    let mut tui = site();
+    tui.width = 108;
+    let dim = (Color::Reset, Color::Reset, Modifier::DIM);
+
+    // No alert has been sent yet, which is nothing to report.
+    tui.ui.status.webhooks = vec![Delivery::new("https://hooks.slack.com".into())];
+    let buffer = tui.buffer(noon());
+    assert_eq!(style_at(&buffer, 2, "alerts 0 sent"), dim);
+    let mut sent = Delivery::new("https://hooks.slack.com".into());
+    sent.record(Ok(()));
+    tui.ui.status.webhooks = vec![sent];
+    let plain = (Color::Reset, Color::Reset, Modifier::empty());
+    assert_eq!(style_at(&tui.buffer(noon()), 2, "alerts 1 sent"), plain);
+
+    // No stream left to watch, in the Summary panel and in the header.
+    let _ = tui.type_keys("dydydydydydy");
+    let buffer = tui.buffer(noon());
+    assert!(lines(&buffer)[1].starts_with("│ 0 streams"));
+    assert_eq!(style_at(&buffer, 1, "0 streams"), dim);
+    // With no row to keep, the Summary panel fits in fewer lines than it
+    // needs for six streams.
+    tui.height = 11;
+    let buffer = tui.buffer(noon());
+    assert_eq!(style_at(&buffer, 0, "0 streams"), dim);
 }
 
 /// The loss bar's eight cells in the row of `name`.

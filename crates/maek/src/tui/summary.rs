@@ -35,10 +35,15 @@ const GAP: u16 = 3;
 /// label or unit, a count in its health's colour.
 pub fn render(frame: &mut Frame, area: Rect, monitor: &Monitor, status: &Status, theme: Theme) {
     let streams = monitor.streams();
-    let count = figure(streams.len().to_string(), "streams", theme.strong(), theme);
+    let watching = if streams.is_empty() {
+        theme.absent()
+    } else {
+        theme.strong()
+    };
+    let count = number(streams.len().to_string(), "streams", watching, theme);
     let total = match chrome::total_bitrate(streams) {
-        Some((number, unit)) => figure(number, unit, theme.strong(), theme),
-        None => Line::styled("—", theme.dim()),
+        Some((number, unit)) => self::number(number, unit, theme.strong(), theme),
+        None => Line::styled(chrome::MISSING, theme.absent()),
     };
     let label_width = count.width().max(total.width()) as u16;
     let mut counts = Vec::new();
@@ -47,7 +52,7 @@ pub fn render(frame: &mut Frame, area: Rect, monitor: &Monitor, status: &Status,
             counts.push(Span::raw("  "));
         }
         let name = crate::health_name(health);
-        counts.extend(figure(n.to_string(), name, theme.count(health), theme).spans);
+        counts.extend(number(n.to_string(), name, theme.count(health), theme).spans);
     }
 
     let start = area.x + 1;
@@ -71,7 +76,7 @@ pub fn render(frame: &mut Frame, area: Rect, monitor: &Monitor, status: &Status,
 }
 
 /// `number` in `style`, then a space and `label`, dim.
-fn figure(number: String, label: &str, style: Style, theme: Theme) -> Line<'static> {
+fn number(number: String, label: &str, style: Style, theme: Theme) -> Line<'static> {
     Line::from(vec![
         Span::styled(number, style),
         Span::styled(format!(" {label}"), theme.dim()),
@@ -184,7 +189,12 @@ fn upkeep(status: &Status, theme: Theme) -> Vec<Span<'static>> {
     if !status.webhooks.is_empty() {
         let sent: u64 = status.webhooks.iter().map(|delivery| delivery.sent).sum();
         let failed: u64 = status.webhooks.iter().map(|delivery| delivery.failed).sum();
-        words.push(Span::raw(format!("   alerts {sent} sent")));
+        let delivered = if sent == 0 {
+            theme.absent()
+        } else {
+            Style::new()
+        };
+        words.push(Span::styled(format!("   alerts {sent} sent"), delivered));
         if failed > 0 {
             words.push(Span::styled(format!(" · {failed} failed"), theme.error()));
         }

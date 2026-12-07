@@ -8,6 +8,7 @@ use maek_core::monitor::StreamState;
 use maek_proto::url::{Scheme, StreamUrl};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{RenderDirection, Sparkline};
 
@@ -100,9 +101,9 @@ fn chart(
     frame.render_widget(
         Line::from(vec![
             Span::styled(format!(" {:<9}", metric.name), theme.strong()),
-            Span::raw(metric.show(latest)),
+            metric.figure(latest, Style::new(), theme),
             Span::styled(
-                format!("   min {}   max {}", metric.show(min), metric.show(max)),
+                format!("   min {}   max {}", metric.text(min), metric.text(max)),
                 theme.dim(),
             ),
         ]),

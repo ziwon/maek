@@ -163,7 +163,7 @@ fn row(
     theme: Theme,
 ) -> Vec<Span<'static>> {
     let quiet = |text: String, zero: bool| {
-        let style = if zero { theme.dim() } else { Style::new() };
+        let style = if zero { theme.absent() } else { Style::new() };
         Span::styled(text, style)
     };
     let Some(read) = read else {

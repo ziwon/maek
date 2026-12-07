@@ -111,6 +111,15 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
+    /// ui. A figure maek has nothing to show for: a `—` where it measured
+    /// nothing, or a count of nothing. It takes no status colour at all, so
+    /// a colour on a figure always means maek measured something there. A
+    /// zero it did measure keeps its health, since 0.0% loss on a stream
+    /// maek is measuring is health and not an absence.
+    pub fn absent(self) -> Style {
+        self.dim()
+    }
+
     /// ui. What the eye should follow: the bar that marks the selected row.
     pub fn accent(self) -> Style {
         self.fg(Color::Cyan)

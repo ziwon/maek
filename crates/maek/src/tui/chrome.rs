@@ -9,6 +9,7 @@ use jiff::tz::TimeZone;
 use maek_core::health::{Health, Thresholds};
 use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -66,9 +67,14 @@ pub fn header(
     width: u16,
 ) -> Line<'static> {
     let streams = monitor.streams();
+    let watching = if streams.is_empty() {
+        theme.absent()
+    } else {
+        Style::new()
+    };
     let mut left = vec![
         Span::styled(" maek", theme.strong()),
-        Span::raw(format!("   {} streams", streams.len())),
+        Span::styled(format!("   {} streams", streams.len()), watching),
     ];
     for (index, (health, count)) in counts(streams).into_iter().enumerate() {
         left.push(match index {
@@ -330,12 +336,31 @@ pub fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
     line
 }
 
+/// What the TUI writes where maek measured nothing.
+pub const MISSING: &str = "—";
+
+/// `text` in `style`, or a dim [`MISSING`] where maek has nothing to show.
+/// Every figure on screen goes through here, so that absence never wears a
+/// health's colour and colour on a figure always means a measurement.
+pub fn figure(text: Option<String>, style: Style, theme: Theme) -> Span<'static> {
+    match text {
+        Some(text) => Span::styled(text, style),
+        None => Span::styled(MISSING, theme.absent()),
+    }
+}
+
+/// How long a stream has held its health, `12s`, `3m`, `2h05m` or `4d03h`,
+/// or `None` before its first observation.
+pub fn held(since: Option<SystemTime>, now: SystemTime) -> Option<String> {
+    let since = since?;
+    Some(crate::short_duration(
+        now.duration_since(since).unwrap_or_default(),
+    ))
+}
+
 /// How long a stream has held its health: `12s`, `3m`, `2h05m`, `4d03h`.
 pub fn health_duration(since: Option<SystemTime>, now: SystemTime) -> String {
-    let Some(since) = since else {
-        return "—".into();
-    };
-    crate::short_duration(now.duration_since(since).unwrap_or_default())
+    held(since, now).unwrap_or_else(|| MISSING.to_owned())
 }
 
 pub fn local_date(at: SystemTime, zone: &TimeZone) -> Option<Date> {
@@ -432,10 +457,18 @@ impl Metric {
         crate::current(stream).and_then(|observation| self.of(observation))
     }
 
-    pub fn show(&self, value: Option<f64>) -> String {
-        value.map_or_else(
-            || "—".into(),
-            |value| format!("{value:.*}{}", self.decimals, self.unit),
-        )
+    /// `value` with the metric's unit.
+    pub fn show(&self, value: f64) -> String {
+        format!("{value:.*}{}", self.decimals, self.unit)
+    }
+
+    /// `value` with the metric's unit, or [`MISSING`] where there is none.
+    pub fn text(&self, value: Option<f64>) -> String {
+        value.map_or_else(|| MISSING.to_owned(), |value| self.show(value))
+    }
+
+    /// `value` as the TUI draws it, by the rule in [`figure`].
+    pub fn figure(&self, value: Option<f64>, style: Style, theme: Theme) -> Span<'static> {
+        figure(value.map(|value| self.show(value)), style, theme)
     }
 }

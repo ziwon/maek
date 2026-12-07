@@ -51,6 +51,8 @@ Every colour on screen answers one question, because maek draws in three vocabul
 
 In the rows, healthy streams recede so that the ones in trouble stand out. A healthy or unknown row is dim, a degraded, unmeasured or down row is in its health's colour, and a paused row is gray. A stream's own chart takes that stream's colour, since it belongs to its row. The Summary panel does the opposite, since it shows the whole site at a glance. A healthy site is green there.
 
+A figure maek did not measure is dim, never a health colour, so colour on a number always means maek measured something there. A zero it did measure keeps its health: 0.0% loss on a stream maek is watching is health, while `0s` of downtime with no incident is an absence.
+
 The colours are the terminal's own named colours. Every state keeps its symbol and its word, so nothing depends on colour alone. A bar `▌` marks the selected row.
 
 With `NO_COLOR` set, maek draws no colour, only bold and dim:
@@ -82,7 +84,7 @@ Names longer than 24 cells end in `…`. The Selected stream panel and Detail sh
 
 ### The FOR column
 
-`FOR` shows how long each stream has held its current health, such as `12s`, `3m`, `2h05m`, or `4d03h`. It shows `—` until the first observation.
+`FOR` shows how long each stream has held its current health, such as `12s`, `3m`, `2h05m`, or `4d03h`. It shows a dim `—` until the first observation.
 
 ### Events
 

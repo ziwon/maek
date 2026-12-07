@@ -132,7 +132,8 @@ pub fn render(
     table::render(frame, area, &columns(streams), &rows, selected_row, theme);
 }
 
-/// The stream's cells, all in the style of its health.
+/// The stream's cells in the style of its health, except that a figure the
+/// stream never measured is dim.
 fn row(
     stream: &StreamState,
     now: SystemTime,
@@ -143,22 +144,21 @@ fn row(
     if !stream.spec.tls_verify {
         info = format!("{UNVERIFIED}  {info}");
     }
-    let measured = |metric: &Metric| metric.show(metric.latest(stream));
     let style = theme.health(stream.health);
-    [
-        stream.spec.name.clone(),
-        chrome::label(stream.health),
-        chrome::health_duration(stream.since, now),
-        measured(&BITRATE),
-        measured(&LOSS),
-        loss_bar(LOSS.latest(stream), limits.loss_down_pct),
-        measured(&JITTER),
-        measured(&FPS),
-        trend(stream, limits),
-        info,
+    let text = |text: String| Span::styled(text, style);
+    let figure = |metric: &Metric| metric.figure(metric.latest(stream), style, theme);
+    vec![
+        text(stream.spec.name.clone()),
+        text(chrome::label(stream.health)),
+        chrome::figure(chrome::held(stream.since, now), style, theme),
+        figure(&BITRATE),
+        figure(&LOSS),
+        text(loss_bar(LOSS.latest(stream), limits.loss_down_pct)),
+        figure(&JITTER),
+        figure(&FPS),
+        text(trend(stream, limits)),
+        text(info),
     ]
-    .map(|text| Span::styled(text, style))
-    .into()
 }
 
 /// Loss as a bar that fills at `down_pct`, so that a full bar always means
@@ -254,7 +254,7 @@ pub fn render_selected(
         let x = area.x + 1 + (index * column) as u16;
         let value = Line::from(vec![
             Span::styled(format!("{} ", metric.name), theme.dim()),
-            Span::styled(metric.show(metric.latest(stream)), style),
+            metric.figure(metric.latest(stream), style, theme),
         ]);
         values_end = x + value.width() as u16;
         let chart = bars(stream, metric, column.saturating_sub(CHART_GAP), limits);
