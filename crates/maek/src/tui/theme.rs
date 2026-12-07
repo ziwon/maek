@@ -1,5 +1,22 @@
 //! Every colour and text style the TUI draws with. Views ask for a role and
 //! never name a colour.
+//!
+//! maek draws in three vocabularies, and every role below belongs to one of
+//! them:
+//!
+//! - *status*, green, yellow, magenta, red and gray, says how a thing is
+//!   doing: a stream against its thresholds, and maek's own work when it
+//!   fails. Nothing else speaks here.
+//! - *series*, one colour, draws a measured value over time where no single
+//!   stream's health owns it, such as the total bitrate of the site.
+//! - *ui*, the accent, the selected row's ground, the key chips, dim and
+//!   bold, says where to look and what a thing is called.
+//!
+//! The rule is that the three never borrow from each other, so a colour on
+//! screen always answers one question. A chart of one stream is the one
+//! place the line is fine to cross and is not crossed: it wears that
+//! stream's status colour, because it is part of that stream's row or panel
+//! and has to read with the rest of it.
 
 use maek_core::health::Health;
 use ratatui::style::{Color, Modifier, Style};
@@ -94,10 +111,16 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// What the eye should follow: the bar that marks the selected row, and
-    /// the total bitrate's trend while it moves.
+    /// ui. What the eye should follow: the bar that marks the selected row.
     pub fn accent(self) -> Style {
         self.fg(Color::Cyan)
+    }
+
+    /// series. A measured value drawn over time, such as the total bitrate's
+    /// trend while it moves. Blue is the one colour no status role speaks
+    /// and is not the accent, so a blue cell can only mean measured data.
+    pub fn series(self) -> Style {
+        self.fg(Color::Blue)
     }
 
     /// The active tab.

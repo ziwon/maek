@@ -34,7 +34,7 @@ The screen has three panels:
 - **Summary**, titled `maek`, with the local time at the right. In a replay of a capture file it is capture time. When maek cannot find the system time zone, the time is UTC and has ` UTC` after it.
   - Its meter splits one row of cells among the streams in proportion to their health: healthy in green, then degraded, unmeasured and down in their colours, paused gray and unknown dim. Every health that has a stream gets one cell at least, so one stream in trouble among a hundred still shows.
   - Beside the meter are the counts, each a bold number in its health's colour.
-  - Under the meter is the sum of the bitrates measured now, and its trend over the last observations. The trend is a dim line while the sum holds steady, and bars in the accent colour once it moves.
+  - Under the meter is the sum of the bitrates measured now, and its trend over the last observations. The trend is a dim line while the sum holds steady, and blue bars once it moves.
   - At the right of that line is `history on` in green, `off`, or `stopped` in red. With alerts configured, `alerts <n> sent` follows, and `· <m> failed` in red once an alert failed.
 - **Views**, which holds the current view. Its border names the views after their keys, with the active one bold. At the right of the border is the Streams order, how far Events is scrolled, or the time that History's numbers reach.
 - **Selected stream**, in the Streams view only. Its border names the stream and its URL, with `<health> for <time>` at the right. Inside are small charts of its bitrate, loss and jitter under their latest values. The reason nothing was measured, or `TLS unverified`, shows at the right of the values.
@@ -43,7 +43,13 @@ The Views panel always keeps a row for every stream, or 10 of them. Room beyond 
 
 ## Colours
 
-In the rows, healthy streams recede so that the ones in trouble stand out. A healthy or unknown row is dim, a degraded, unmeasured or down row is in its health's colour, and a paused row is gray. The Summary panel does the opposite, since it shows the whole site at a glance. A healthy site is green there.
+Every colour on screen answers one question, because maek draws in three vocabularies that never borrow from each other:
+
+- **Health** is green, yellow, magenta, red and gray. It says how a stream is doing against its thresholds, and how maek's own work is going when it fails. Nothing else uses these colours.
+- **Measured data over time** is blue, where no single stream's health owns it, as the total bitrate's trend does not.
+- **The interface** is the cyan selection bar, the raised ground under the selected row's cells, the reversed key chips, and dim and bold.
+
+In the rows, healthy streams recede so that the ones in trouble stand out. A healthy or unknown row is dim, a degraded, unmeasured or down row is in its health's colour, and a paused row is gray. A stream's own chart takes that stream's colour, since it belongs to its row. The Summary panel does the opposite, since it shows the whole site at a glance. A healthy site is green there.
 
 The colours are the terminal's own named colours. Every state keeps its symbol and its word, so nothing depends on colour alone. A bar `▌` marks the selected row.
 

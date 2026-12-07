@@ -166,7 +166,7 @@ fn chart(streams: &[StreamState], width: usize, theme: Theme) -> Span<'static> {
     let style = if chrome::steady(shown, top) {
         theme.dim()
     } else {
-        theme.accent()
+        theme.series()
     };
     Span::styled(chrome::trend(shown, top), style)
 }

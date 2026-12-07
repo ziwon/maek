@@ -597,8 +597,8 @@ fn the_summary_sums_the_bitrates_measured_now_and_charts_that_total_over_the_obs
     let buffer = tui.buffer(noon());
     let total = &lines(&buffer)[2];
     assert!(total.starts_with("│ 4.0 Mbps    ▅▃█ "), "{total}");
-    let accent = (Color::Cyan, Color::Reset, Modifier::empty());
-    assert_eq!(style_at(&buffer, 2, "▅▃█"), accent);
+    let series = (Color::Blue, Color::Reset, Modifier::empty());
+    assert_eq!(style_at(&buffer, 2, "▅▃█"), series);
     assert_eq!(lines(&buffer)[1].find('█'), total.find('▅'));
 
     // A paused stream measures nothing now, and its past counts for nothing,
@@ -609,6 +609,26 @@ fn the_summary_sums_the_bitrates_measured_now_and_charts_that_total_over_the_obs
     assert!(total.starts_with("│ 1.0 Mbps    ─── "), "{total}");
     let dim = (Color::Reset, Color::Reset, Modifier::DIM);
     assert_eq!(style_at(&buffer, 2, "───"), dim);
+}
+
+#[test]
+fn a_chart_and_the_selection_bar_never_share_a_colour() {
+    let mut tui = Tui::new(&[("a", "rtsp://cam-a/live"), ("b", "rtsp://cam-b/live")]);
+    tui.width = 108;
+    for kbps in [1000.0, 2000.0] {
+        tui.observe("a", measured(kbps, 0.0), noon());
+        tui.observe("b", measured(kbps, 0.0), noon());
+    }
+    // The chart draws a measured value over time and the bar says which row
+    // is selected, so the two never answer with the same colour.
+    let buffer = tui.buffer(noon());
+    let chart = style_at(&buffer, 2, "▅█").0;
+    let view = tui.view_buffer(noon());
+    let bar = &view[(0, row_of(&lines(&view), "a"))];
+    assert_eq!(
+        (chart, bar.symbol(), bar.fg),
+        (Color::Blue, "▌", Color::Cyan)
+    );
 }
 
 #[test]
