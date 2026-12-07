@@ -56,6 +56,15 @@ impl Body {
     }
 }
 
+/// What the Selected stream panel has to draw: charts that grow into any
+/// room they are given, or nothing at all, for a stream that has measured
+/// nothing yet, which keeps the panel at its smallest rather than putting a
+/// border around empty rows.
+pub enum Charts {
+    Grow,
+    Empty,
+}
+
 /// What the frame holds above the Views panel.
 pub enum Top {
     Summary(Rect),
@@ -80,7 +89,13 @@ pub struct Areas {
 /// `notices` lines of trouble sit above the help line and take their room
 /// from the Views panel. The Views panel then takes what its `body` fills,
 /// and the Selected stream panel grows into what is left.
-pub fn areas(area: Rect, streams: usize, notices: u16, selected: bool, body: &Body) -> Areas {
+pub fn areas(
+    area: Rect,
+    streams: usize,
+    notices: u16,
+    selected: Option<Charts>,
+    body: &Body,
+) -> Areas {
     let rows = streams.min(KEEP) as u16;
     let views_keep = HEADER + VIEWS + rows + HELP;
     let selected_room = area.height >= views_keep + SELECTED;
@@ -89,7 +104,9 @@ pub fn areas(area: Rect, streams: usize, notices: u16, selected: bool, body: &Bo
     let mut rest = area;
     let help = take_bottom(&mut rest, HELP);
     let notices = take_bottom(&mut rest, notices);
-    let selected = (selected && selected_room).then(|| take_bottom(&mut rest, SELECTED));
+    let selected = selected
+        .filter(|_| selected_room)
+        .map(|charts| (charts, take_bottom(&mut rest, SELECTED)));
     let top = if summary_room {
         Top::Summary(take_top(&mut rest, SUMMARY))
     } else {
@@ -101,7 +118,16 @@ pub fn areas(area: Rect, streams: usize, notices: u16, selected: bool, body: &Bo
     Areas {
         top,
         views,
-        selected: selected.map(|area| grow_up(area, spare)),
+        selected: selected.map(|(charts, area)| match charts {
+            Charts::Grow => grow_up(area, spare),
+            // With nothing to chart the panel keeps its smallest shape and
+            // follows the Views panel, so the room left over falls at the
+            // bottom of the screen instead of between the two.
+            Charts::Empty => Rect {
+                y: views.bottom(),
+                ..area
+            },
+        }),
         notices,
         help,
     }

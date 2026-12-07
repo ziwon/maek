@@ -3006,6 +3006,19 @@ fn a_panel_of_rows_takes_the_rows_it_has_and_the_charts_take_what_is_left() {
     let screen = tui.screen(noon());
     assert_eq!(views_panel(&screen), (4, 26), "{screen:#?}");
 
+    // A stream that has measured nothing has nothing to chart, so its
+    // panel keeps its smallest shape and follows the table, rather than
+    // drawing a border around empty rows.
+    let mut tui = Tui::cameras();
+    tui.width = 108;
+    tui.height = 24;
+    let screen = tui.screen(noon());
+    assert_eq!(selected_inside(&screen).len(), 2);
+    assert!(screen[views_panel(&screen).1 + 1].starts_with('╭'));
+    assert!(screen[22].trim().is_empty(), "{screen:#?}");
+    tui.observe("lobby", measured(4000.0, 0.1), noon());
+    assert_eq!(selected_inside(&tui.screen(noon())).len(), 11);
+
     // A list longer than the room still fills it, and still scrolls.
     let mut tui = cameras(100);
     tui.width = 108;

@@ -374,12 +374,14 @@ fn draw(
     let width = frame.area().width;
     let notices = chrome::notices(&ui.status, theme);
     let selected = monitor.streams().get(ui.selected);
-    let streams_view = ui.view == View::Streams && selected.is_some();
+    let charts = selected
+        .filter(|_| ui.view == View::Streams)
+        .map(streams::charts);
     let areas = panels::areas(
         frame.area(),
         monitor.streams().len(),
         notices.len() as u16,
-        streams_view,
+        charts,
         &body(ui, monitor),
     );
     match areas.top {

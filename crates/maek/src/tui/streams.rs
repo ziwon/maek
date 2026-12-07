@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 
 use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 use super::cycle;
-use super::panels::Note;
+use super::panels::{Charts, Note};
 use super::table::{self, Column};
 use super::theme::Theme;
 
@@ -110,6 +110,17 @@ fn columns(streams: &[StreamState]) -> [Column; 10] {
 
 pub fn names(streams: &[StreamState]) -> impl Iterator<Item = &str> {
     streams.iter().map(|stream| stream.spec.name.as_str())
+}
+
+/// What the Selected stream panel has to draw for `stream`: nothing at all
+/// until it measures something, however long maek has watched it.
+pub fn charts(stream: &StreamState) -> Charts {
+    let measured = |observation: &Observation| matches!(observation, Observation::Measured(_));
+    if stream.history().iter().any(measured) {
+        Charts::Grow
+    } else {
+        Charts::Empty
+    }
 }
 
 pub fn render(
