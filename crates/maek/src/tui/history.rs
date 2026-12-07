@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::Ui;
 use super::chrome::{self, clock, local_date};
+use super::panels::Body;
 use super::streams;
 use super::table::{self, Column};
 use super::theme::Theme;
@@ -88,6 +89,15 @@ impl Past {
         match self.shown {
             Shown::Read { at, .. } => Some(at),
             _ => None,
+        }
+    }
+
+    /// How many lines the view fills: a row per stream once it has a read
+    /// to show, or the one line it says why on.
+    pub fn body(&self, streams: usize) -> Body {
+        match self.shown {
+            Shown::Read { .. } => Body::table(streams),
+            _ => Body::Rows(1),
         }
     }
 

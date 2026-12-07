@@ -10,7 +10,6 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{RenderDirection, Sparkline};
 
 use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 use super::theme::Theme;
@@ -110,25 +109,13 @@ fn chart(
         heading,
     );
 
-    const UNIT: f64 = 1000.0;
-    let scaled: Vec<Option<u64>> = values
-        .iter()
-        .rev()
-        .map(|value| value.map(|value| (value * UNIT).round() as u64))
-        .collect();
-    let top = metric.top(limits, values.iter().flatten().copied());
-    let top = (top * UNIT).round() as u64;
-    // The smallest measurement still draws the lowest bar, so a zero reads
-    // differently from a gap.
-    let floor = top.div_ceil(u64::from(plot.height.max(1)) * 8);
-    let sparkline = Sparkline::default()
-        .data(
-            scaled
-                .iter()
-                .map(|value| value.map(|value| value.max(floor))),
-        )
-        .max(top)
-        .direction(RenderDirection::RightToLeft)
-        .style(theme.health(stream.health));
-    frame.render_widget(sparkline, plot.inner(Margin::new(1, 0)));
+    let style = theme.health(stream.health);
+    chrome::plot(
+        frame,
+        plot.inner(Margin::new(1, 0)),
+        metric,
+        stream,
+        limits,
+        style,
+    );
 }

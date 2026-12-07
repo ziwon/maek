@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED, bar};
+use super::chrome::{self, BITRATE, FPS, JITTER, LOSS, Metric, UNVERIFIED};
 use super::cycle;
 use super::panels::Note;
 use super::table::{self, Column};
@@ -192,15 +192,6 @@ fn top(stream: &StreamState, metric: &Metric, limits: &Thresholds) -> f64 {
     metric.top(limits, history.filter_map(|o| metric.of(o)))
 }
 
-/// The last `width` observations of `metric`, a bar each, scaled from zero
-/// to its [`top`]. A gap is an observation without a measurement.
-fn bars(stream: &StreamState, metric: &Metric, width: usize, limits: &Thresholds) -> String {
-    let top = top(stream, metric, limits);
-    recent(stream, width)
-        .map(|observation| metric.of(observation).map_or(' ', |value| bar(value, top)))
-        .collect()
-}
-
 /// The bitrate trend over the stream's last observations, scaled as Detail
 /// scales its bitrate chart.
 fn trend(stream: &StreamState, limits: &Thresholds) -> String {
@@ -237,9 +228,10 @@ pub fn selected_title(
 /// Blank cells after each of the Selected stream panel's charts.
 const CHART_GAP: usize = 5;
 
-/// Inside the Selected stream panel: small bitrate, loss and jitter charts
-/// under their latest values, and at the right of the values why nothing was
-/// measured and whether the certificate goes unchecked.
+/// Inside the Selected stream panel: bitrate, loss and jitter charts under
+/// their latest values, each as tall as the panel, and at the right of the
+/// values why nothing was measured and whether the certificate goes
+/// unchecked.
 pub fn render_selected(
     frame: &mut Frame,
     area: Rect,
@@ -257,12 +249,14 @@ pub fn render_selected(
             metric.figure(metric.latest(stream), style, theme),
         ]);
         values_end = x + value.width() as u16;
-        let chart = bars(stream, metric, column.saturating_sub(CHART_GAP), limits);
         frame.render_widget(value, Rect::new(x, area.y, column as u16, 1));
-        frame.render_widget(
-            Span::styled(chart, style),
-            Rect::new(x, area.y + 1, column as u16, 1),
+        let chart = Rect::new(
+            x,
+            area.y + 1,
+            column.saturating_sub(CHART_GAP) as u16,
+            area.height.saturating_sub(1),
         );
+        chrome::plot(frame, chart, metric, stream, limits, style);
     }
 
     // When both do not fit, the reason goes first, since it says what is wrong now.

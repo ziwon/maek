@@ -9,8 +9,11 @@ use jiff::tz::TimeZone;
 use maek_core::health::{Health, Thresholds};
 use maek_core::model::{Observation, Sample};
 use maek_core::monitor::{Monitor, StreamState};
+use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{RenderDirection, Sparkline};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::Theme;
@@ -100,6 +103,38 @@ pub fn header(
         right.remove(0);
     }
     line
+}
+
+/// A chart of the stream's observations of `metric` filling `area`, newest
+/// at the right edge, scaled from zero to the metric's [`Metric::top`]. A
+/// gap is an observation without a measurement, and the smallest
+/// measurement still draws the lowest bar, so a zero reads differently from
+/// a gap. Every chart of one stream is drawn here, so the Selected stream
+/// panel and Detail scale and shade alike however tall each one is.
+pub fn plot(
+    frame: &mut Frame,
+    area: Rect,
+    metric: &Metric,
+    stream: &StreamState,
+    limits: &Thresholds,
+    style: Style,
+) {
+    /// Milliceconds and thousandths of a percent, since a sparkline counts
+    /// in whole numbers.
+    const UNIT: f64 = 1000.0;
+    let values: Vec<Option<f64>> = stream.history().iter().map(|o| metric.of(o)).collect();
+    let top = metric.top(limits, values.iter().flatten().copied());
+    let top = (top * UNIT).round() as u64;
+    let floor = top.div_ceil(u64::from(area.height.max(1)) * 8);
+    let newest_first = values.iter().rev();
+    let sparkline = Sparkline::default()
+        .data(
+            newest_first.map(|value| value.map(|value| ((value * UNIT).round() as u64).max(floor))),
+        )
+        .max(top)
+        .direction(RenderDirection::RightToLeft)
+        .style(style);
+    frame.render_widget(sparkline, area);
 }
 
 /// The heights of a one-line chart's cells, lowest first.

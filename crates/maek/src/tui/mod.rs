@@ -35,7 +35,7 @@ use crate::source::{self, Source};
 pub use chrome::health_duration;
 use chrome::{Recording, Status};
 use history::Past;
-use panels::{Note, Top};
+use panels::{Body, Note, Top};
 use prompt::Prompt;
 use streams::SortKey;
 use theme::Theme;
@@ -380,6 +380,7 @@ fn draw(
         monitor.streams().len(),
         notices.len() as u16,
         streams_view,
+        &body(ui, monitor),
     );
     match areas.top {
         Top::Summary(area) => {
@@ -424,6 +425,18 @@ fn draw(
     match &ui.prompt {
         Some(asking) => prompt::render(frame, areas.help, asking, selected, theme),
         None => frame.render_widget(chrome::help(ui.view, theme, width), areas.help),
+    }
+}
+
+/// What the current view fills the Views panel with, which decides how tall
+/// that panel is: a line of column titles and a row each for the streams it
+/// lists or the changes it logs, or charts, which grow.
+fn body(ui: &Ui, monitor: &Monitor) -> Body {
+    match ui.view {
+        View::Streams => Body::table(monitor.streams().len()),
+        View::Detail => Body::Grows,
+        View::Events => Body::table(monitor.transitions().len().saturating_sub(ui.events_scroll)),
+        View::History => ui.past.body(monitor.streams().len()),
     }
 }
 

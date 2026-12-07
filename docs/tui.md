@@ -41,6 +41,8 @@ The screen has three panels:
 
 The Views panel always keeps a row for every stream, or 10 of them. Room beyond that goes to the Selected stream panel first, then to the Summary panel. Without room for the Summary panel, a one-line header counts the streams in each health and gives the total bitrate and the time instead. Which panels show depends only on the terminal's height and the number of streams. Nothing a view lists, and no notice, makes a panel come or go.
 
+How tall each panel is follows what it holds. A panel of rows takes the rows it has and no more, since blank lines inside a border read as data that failed to arrive. What a short list leaves goes to the Selected stream panel, whose charts say more the taller they are, so in the Streams view the charts grow to fill the screen. In Detail, whose charts also grow, the Views panel takes every line. In Events and History the room a short list leaves stays empty.
+
 ## Colours
 
 Every colour on screen answers one question, because maek draws in three vocabularies that never borrow from each other:

@@ -891,10 +891,11 @@ fn the_views_draw_in_a_dim_rounded_panel_whose_top_border_names_them() {
     let note = " by config order ─╮";
     let rule = "─".repeat(108 - tabs.chars().count() - note.chars().count());
     assert_eq!(screen[1], format!("{tabs}{rule}{note}"));
-    for row in &screen[2..9] {
+    // The column titles and a row for each of the three streams.
+    for row in &screen[2..6] {
         assert!(row.starts_with("│ ") && row.ends_with('│'), "{row}");
     }
-    assert_eq!(screen[9], format!("╰{}╯", "─".repeat(106)));
+    assert_eq!(screen[6], format!("╰{}╯", "─".repeat(106)));
     for (x, y) in [
         (0, 1),
         (1, 1),
@@ -902,8 +903,8 @@ fn the_views_draw_in_a_dim_rounded_panel_whose_top_border_names_them() {
         (107, 1),
         (0, 5),
         (107, 5),
-        (0, 9),
-        (50, 9),
+        (0, 6),
+        (50, 6),
     ] {
         let cell = &buffer[(x, y)];
         assert_eq!(
@@ -2917,21 +2918,101 @@ fn the_loss_bar_fills_at_the_down_threshold_and_shows_only_once_a_cell_fills() {
     }
 }
 
+/// The first and last line of the Views panel.
+fn views_panel(screen: &[String]) -> (usize, usize) {
+    let top = views_border(screen);
+    let bottom = screen[top + 1..]
+        .iter()
+        .position(|line| line.starts_with('╰'))
+        .unwrap_or_else(|| panic!("the Views panel has no bottom in {screen:#?}"));
+    (top, top + 1 + bottom)
+}
+
+/// The Selected stream panel's lines inside its borders, its values first
+/// and then its chart rows.
+fn selected_inside(screen: &[String]) -> Vec<String> {
+    let (_, bottom) = views_panel(screen);
+    screen[bottom + 2..]
+        .iter()
+        .take_while(|line| !line.starts_with('╰'))
+        .map(|line| {
+            let cells: Vec<char> = line.chars().collect();
+            cells[1..cells.len() - 1].iter().collect::<String>()
+        })
+        .collect()
+}
+
+/// How many rows the chart under `metric` reaches in the Selected stream
+/// panel, out of the rows the panel gives it.
+fn chart_height(inside: &[String], metric: &str) -> usize {
+    const METRICS: [&str; 3] = ["bitrate", "loss", "jitter"];
+    let values = &inside[0];
+    let at = |name: &str| values.find(name).map(|byte| values[..byte].chars().count());
+    let index = METRICS.iter().position(|&name| name == metric).unwrap();
+    let start = at(metric).unwrap_or_else(|| panic!("no {metric} in {values}"));
+    let end = METRICS
+        .get(index + 1)
+        .and_then(|next| at(next))
+        .unwrap_or_else(|| values.chars().count());
+    inside[1..]
+        .iter()
+        .filter(|row| {
+            let column = row.chars().skip(start).take(end - start);
+            column.filter(|c| !c.is_whitespace()).count() > 0
+        })
+        .count()
+}
+
 /// The panel right under the Views panel, the Selected stream panel when
-/// there is one: its top border, and its two lines inside the borders.
-fn selected_panel(screen: &[String]) -> Option<(String, String, String)> {
+/// there is one: its top border, and the line of values inside it.
+fn selected_panel(screen: &[String]) -> Option<(String, String)> {
     let views = views_border(screen);
     let below = views + 1 + screen[views..].iter().position(|l| l.starts_with('╰'))?;
     let top = screen.get(below).filter(|line| line.starts_with('╭'))?;
-    let inside = |line: &str| {
-        let cells: Vec<char> = line.chars().collect();
-        cells[1..cells.len() - 1].iter().collect::<String>()
-    };
-    Some((
-        top.clone(),
-        inside(&screen[below + 1]),
-        inside(&screen[below + 2]),
-    ))
+    Some((top.clone(), selected_inside(screen).swap_remove(0)))
+}
+
+#[test]
+fn a_panel_of_rows_takes_the_rows_it_has_and_the_charts_take_what_is_left() {
+    let mut tui = site();
+    tui.width = 108;
+    tui.height = 28;
+
+    // Six streams, a line of column titles and two borders: nine lines,
+    // with no blank row inside the panel.
+    let screen = tui.screen(noon());
+    let (top, bottom) = views_panel(&screen);
+    assert_eq!((top, bottom), (4, 12), "{screen:#?}");
+    let blank = |line: &String| line.trim_end() == "│";
+    assert!(!screen[top + 1..bottom].iter().any(blank), "{screen:#?}");
+
+    // What the list leaves goes to the charts of the Selected stream panel,
+    // which say more the taller they are, and the help line stays last.
+    let inside = selected_inside(&screen);
+    assert_eq!(inside.len(), 12);
+    assert_eq!(chart_height(&inside, "bitrate"), 11);
+    assert!(screen[27].starts_with(HELP), "{}", screen[27]);
+
+    // The other lists do the same and leave the room they do not need
+    // empty, since blank rows inside a border read as missing data.
+    let _ = tui.type_keys("3");
+    let screen = tui.screen(noon());
+    assert_eq!(views_panel(&screen), (4, 12), "{screen:#?}");
+    let empty = |line: &String| line.trim().is_empty();
+    assert!(screen[13..27].iter().all(empty), "{screen:#?}");
+
+    // Detail's charts grow, so its panel takes every line it is given.
+    let _ = tui.type_keys("2");
+    let screen = tui.screen(noon());
+    assert_eq!(views_panel(&screen), (4, 26), "{screen:#?}");
+
+    // A list longer than the room still fills it, and still scrolls.
+    let mut tui = cameras(100);
+    tui.width = 108;
+    tui.height = 28;
+    assert_eq!(views_panel(&tui.screen(noon())), (4, 22));
+    let _ = tui.type_keys(&"j".repeat(20));
+    assert!(tui.selected(noon())[0].starts_with("▌  cam-020 "));
 }
 
 #[test]
@@ -2940,7 +3021,7 @@ fn the_selected_stream_panel_names_the_stream_and_charts_it_while_the_table_keep
     tui.width = 108;
     let buffer = tui.buffer(noon());
     let screen = lines(&buffer);
-    let (border, values, charts) = selected_panel(&screen).unwrap();
+    let (border, values) = selected_panel(&screen).unwrap();
     let (title, held) = (
         "╭─ lobby ─ rtsp://demo.invalid/lobby ",
         " degraded for 12s ─╮",
@@ -2952,7 +3033,14 @@ fn the_selected_stream_panel_names_the_stream_and_charts_it_while_the_table_keep
     let columns = |a: &str, b: &str, c: &str| format!(" {a:<35}{b:<35}{c:<35}");
     let values_line = columns("bitrate 1211 kbps", "loss 3.9%", "jitter 2.5 ms");
     assert_eq!(values, values_line);
-    assert_eq!(charts, columns("█", "▄", "▁"));
+    // Each chart is as tall as the panel and scaled from zero to its own
+    // limit, so the bitrate fills its peak, 3.9% of a 10% limit reaches
+    // three of the seven rows, and 2.5 ms of a 50 ms limit stays on the
+    // floor.
+    let inside = selected_inside(&screen);
+    assert_eq!(inside.len(), 8);
+    let heights = ["bitrate", "loss", "jitter"].map(|metric| chart_height(&inside, metric));
+    assert_eq!(heights, [7, 3, 1]);
 
     let y = screen.iter().position(|line| *line == border).unwrap();
     let style = |y: usize, text: &str| {
@@ -2964,17 +3052,21 @@ fn the_selected_stream_panel_names_the_stream_and_charts_it_while_the_table_keep
     assert_eq!(style(y, "degraded"), (Color::Yellow, Modifier::empty()));
     assert_eq!(style(y + 1, "loss"), (Color::Reset, Modifier::DIM));
     assert_eq!(style(y + 1, "3.9%"), (Color::Yellow, Modifier::empty()));
-    assert_eq!(style(y + 2, "▄"), (Color::Yellow, Modifier::empty()));
+    // The charts are the stream's own, so they take its health too.
+    assert_eq!(
+        style(y + inside.len(), "█"),
+        (Color::Yellow, Modifier::empty())
+    );
 
     let _ = tui.type_keys("jjjjj");
-    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (border, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
         border.starts_with("╭─ studio-feed ─ rtp://239.1.1.1:5004 ─"),
         "{border}"
     );
     assert!(border.ends_with("─ down for 12s ─╮"), "{border}");
     let _ = tui.type_keys("k");
-    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (border, _) = selected_panel(&tui.screen(noon())).unwrap();
     let y = tui.screen(noon()).iter().position(|line| *line == border);
     let healthy = style_at(&tui.buffer(noon()), y.unwrap(), "healthy for");
     assert_eq!(healthy, (Color::Reset, Color::Reset, Modifier::DIM));
@@ -3015,7 +3107,7 @@ fn a_long_name_in_the_selected_stream_title_is_cut_to_keep_its_health() {
         (40, "╭─ warehouse-east-loa… ─ down for 12s ─╮".to_owned()),
     ] {
         tui.width = width;
-        let (shown, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+        let (shown, _) = selected_panel(&tui.screen(noon())).unwrap();
         assert_eq!(shown, border, "at {width}");
     }
 }
@@ -3037,7 +3129,7 @@ fn the_selected_stream_panel_says_why_nothing_was_measured_and_what_goes_uncheck
         noon(),
     );
     let buffer = tui.buffer(noon());
-    let (_, values, _) = selected_panel(&lines(&buffer)).unwrap();
+    let (_, values) = selected_panel(&lines(&buffer)).unwrap();
     assert!(values.ends_with("  TLS unverified "), "{values}");
     let y = lines(&buffer)
         .iter()
@@ -3047,7 +3139,7 @@ fn the_selected_stream_panel_says_why_nothing_was_measured_and_what_goes_uncheck
 
     let _ = tui.type_keys("j");
     let buffer = tui.buffer(noon());
-    let (_, values, _) = selected_panel(&lines(&buffer)).unwrap();
+    let (_, values) = selected_panel(&lines(&buffer)).unwrap();
     assert!(values.ends_with("  connection failed "), "{values}");
     let y = lines(&buffer)
         .iter()
@@ -3062,11 +3154,11 @@ fn the_selected_stream_panel_says_why_nothing_was_measured_and_what_goes_uncheck
         noon(),
     );
     let _ = tui.type_keys("k");
-    let (_, values, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (_, values) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(values.ends_with("  connection failed "), "{values}");
     assert!(!values.contains("TLS"), "{values}");
     tui.width = 140;
-    let (_, values, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (_, values) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
         values.ends_with("  connection failed  TLS unverified "),
         "{values}"
@@ -3086,10 +3178,10 @@ fn the_selected_stream_charts_scale_loss_and_jitter_to_their_limits_and_clip_not
         loss_down_pct: 40.0,
         ..Thresholds::default()
     };
-    for (limits, loss) in [
-        (Thresholds::default(), ["▁▁▁", "▂▃▅", "▃▅█"]),
-        (looser, ["▁▁▁", "▁▁▂", "▂▃▅"]),
-    ] {
+    // How many of the chart's seven rows each stream's worst observation
+    // reaches: a limit twice as loose halves what the same loss draws, and
+    // a value past the limit raises the top instead of being cut.
+    for (limits, loss) in [(Thresholds::default(), [1, 5, 10]), (looser, [1, 2, 5])] {
         let mut tui = Tui::limited(specs(), limits);
         for (name, values) in observed {
             for (loss, jitter) in values {
@@ -3097,19 +3189,17 @@ fn the_selected_stream_charts_scale_loss_and_jitter_to_their_limits_and_clip_not
             }
         }
         for (index, (name, _)) in observed.iter().enumerate() {
-            let (border, values, charts) = selected_panel(&tui.screen(noon())).unwrap();
+            let screen = tui.screen(noon());
+            let (border, _) = selected_panel(&screen).unwrap();
             assert!(border.starts_with(&format!("╭─ {name} ")), "{border}");
-            // Each chart starts under its name.
-            let chart = |metric: &str| -> String {
-                let at = values[..values.find(&format!(" {metric} ")).unwrap()]
-                    .chars()
-                    .count();
-                charts.chars().skip(at + 1).take(3).collect()
-            };
-            assert_eq!(chart("bitrate"), "███", "{name} under {limits:?}");
-            assert_eq!(chart("loss"), loss[index], "{name} under {limits:?}");
-            let jitter = ["▁▁▁", "▂▃▅", "▃▅█"][index];
-            assert_eq!(chart("jitter"), jitter, "{name} under {limits:?}");
+            // Three streams leave the panel eleven lines, ten of chart.
+            let inside = selected_inside(&screen);
+            assert_eq!(inside.len(), 11);
+            let reached = |metric: &str| chart_height(&inside, metric);
+            assert_eq!(reached("bitrate"), 10, "{name} under {limits:?}");
+            assert_eq!(reached("loss"), loss[index], "{name} under {limits:?}");
+            let jitter = [1, 5, 10][index];
+            assert_eq!(reached("jitter"), jitter, "{name} under {limits:?}");
             let _ = tui.type_keys("j");
         }
     }
@@ -3147,14 +3237,20 @@ fn a_stream_without_a_value_shows_a_dash_and_no_loss_bar() {
     assert_eq!(loss_bar(&screen, "lobby"), "        ");
     assert!(line(&screen, "lobby").contains("◌ unmeasured"));
     assert_eq!(column(&screen, "INFO", 20)[0], "no packets");
-    let (_, values, charts) = selected_panel(&tui.screen(noon())).unwrap();
-    let words: Vec<&str> = values.split_whitespace().collect();
+    let inside = selected_inside(&tui.screen(noon()));
+    let words: Vec<&str> = inside[0].split_whitespace().collect();
     assert_eq!(
         words,
         ["bitrate", "—", "loss", "—", "jitter", "—", "no", "packets"]
     );
-    let words: Vec<&str> = charts.split_whitespace().collect();
-    assert_eq!(words, ["█", "▄", "▁"]);
+    // The charts keep what the stream measured before, and the observation
+    // that measured nothing is a gap at their right edge.
+    let heights = ["bitrate", "loss", "jitter"].map(|metric| chart_height(&inside, metric));
+    assert_eq!(heights, [7, 3, 1]);
+    assert!(
+        inside[1..].iter().all(|row| row.ends_with("     ")),
+        "{inside:#?}"
+    );
 }
 
 #[test]
@@ -3200,7 +3296,7 @@ fn a_long_name_ends_in_an_ellipsis_and_the_selected_stream_panel_shows_it_whole(
         "{}",
         rows[1]
     );
-    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (border, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
         border.starts_with(&format!("╭─ {long} ─ rtsp://cam-7/live ─")),
         "{border}"
@@ -3223,7 +3319,7 @@ fn a_hundred_streams_scroll_to_keep_the_selection_on_screen() {
     let expected: Vec<String> = (61 - shown..=60).map(|i| format!("cam-{i:03}")).collect();
     assert_eq!(names, expected);
     assert!(tui.selected(noon())[0].starts_with("▌  cam-060 "));
-    let (border, _, _) = selected_panel(&tui.screen(noon())).unwrap();
+    let (border, _) = selected_panel(&tui.screen(noon())).unwrap();
     assert!(
         border.starts_with("╭─ cam-060 ─ rtsp://cam-60/live ─"),
         "{border}"
